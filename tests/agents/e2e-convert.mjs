@@ -1,0 +1,406 @@
+// Agent: e2e-convert
+// Full browser end-to-end: launches the real site in headless Chromium,
+// feeds every fixture through the REAL UI (setInputFiles → analyze → convert),
+// pulls the converted MP4 bytes out of the page, and validates them with
+// ffprobe + ps5-validate. Also checks honest handling of garbage/unsupported
+// files. Reports pass / platform-skip / fail per case.
+//
+// Usage: node tests/agents/e2e-convert.mjs [--only name-filter] [--quick]
+import { startServer } from '../serve.mjs';
+import { execFile } from 'node:child_process';
+import { readdirSync, writeFileSync, mkdirSync, writeFileSync as wfs } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
+import { promisify } from 'node:util';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+import { validatePs5 } from './ps5-validate.mjs';
+import { findFfprobe, findFfmpeg } from './ffmpeg-path.mjs';
+
+const execFileP = promisify(execFile);
+const FIX = new URL('../fixtures/', import.meta.url).pathname;
+const RESULTS = new URL('../results/', import.meta.url).pathname;
+
+async function probeJson(ffprobe, file) {
+  const { stdout } = await execFileP(ffprobe, ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', file]);
+  return JSON.parse(stdout);
+}
+
+function sumStreams(data) {
+  const v = (data.streams || []).find((s) => s.codec_type === 'video');
+  const a = (data.streams || []).filter((s) => s.codec_type === 'audio');
+  return {
+    duration: Number(data.format?.duration || 0),
+    video: v ? { codec: v.codec_name, w: Number(v.width), h: Number(v.height), profile: v.profile, level: v.level } : null,
+    audio: a.map((x) => ({ codec: x.codec_name, channels: Number(x.channels || 0) })),
+  };
+}
+
+// ---- E2E matrix -----------------------------------------------------------
+// expect: { ps5: 'official'|'community'|null, videoCodec, w, h, audio:
+//   'present'|'aac'|'none-or-any', maxDurDelta, allowChannelFallback }
+const MATRIX = [
+  { f: '1080p60.mp4', modes: ['turbo', 'proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1920, h: 1080, audio: 'aac', maxDurDelta: 0.5 } },
+  { f: '1080p-h264-ac3.mkv', modes: ['turbo', 'proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1920, h: 1080, audio: 'none-or-any', maxDurDelta: 0.5 } },
+  { f: '4k-h264-aac.mp4', modes: ['turbo'], expect: { ps5: 'official', videoCodec: 'h264', w: 3840, h: 2160, audio: 'aac', maxDurDelta: 0.5 } },
+  { f: '4k-hevc.mp4', modes: ['turbo'], expect: { ps5: 'community', videoCodec: 'hevc', w: 3840, h: 2160, audio: 'aac', maxDurDelta: 0.5 } },
+  { f: '4k-hevc.mp4', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 3840, h: 2160, audio: 'aac', maxDurDelta: 0.6 } },
+  { f: '4k-hevc-51.mkv', modes: ['turbo'], expect: { ps5: 'community', videoCodec: 'hevc', w: 3840, h: 2160, audio: 'none-or-any', maxDurDelta: 0.5 } },
+  { f: '4k-hevc-eac3.mkv', modes: ['turbo'], expect: { ps5: 'community', videoCodec: 'hevc', w: 3840, h: 2160, audio: 'none-or-any', maxDurDelta: 0.5 } },
+  { f: 'small-4k.mp4', modes: ['turbo'], expect: { ps5: 'community', videoCodec: 'hevc', w: 3840, h: 2160, audio: 'aac', maxDurDelta: 0.5 } },
+  { f: 'small-4k-vp9.webm', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 3840, h: 2160, audio: 'aac', maxDurDelta: 0.6 } },
+  { f: 'av1-opus51.webm', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1280, h: 720, audio: 'present', maxDurDelta: 0.6, allowChannelFallback: true } },
+  { f: 'vp9-opus.webm', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1280, h: 720, audio: 'present', maxDurDelta: 0.6 } },
+  { f: 'dts.mkv', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1280, h: 720, audio: 'none-or-any', maxDurDelta: 0.5 } },
+  { f: 'truehd.mkv', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1280, h: 720, audio: 'none-or-any', maxDurDelta: 0.5 } },
+  { f: 'clip.mov', modes: ['turbo'], expect: { ps5: 'official', videoCodec: 'h264', w: 1280, h: 720, audio: 'aac', maxDurDelta: 0.5 } },
+  { f: 'clip.m2ts', modes: ['turbo'], expect: { ps5: 'official', videoCodec: 'h264', w: 1280, h: 720, audio: 'aac', maxDurDelta: 0.6 } },
+  { f: 'portrait.mp4', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1080, h: 1920, audio: 'aac', maxDurDelta: 0.5 } },
+  { f: 'long-1080p.mp4', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1920, h: 1080, audio: 'aac', maxDurDelta: 0.3 }, sync: true },
+  { f: 'audio.mp3', modes: ['turbo'], expect: { ps5: null, videoCodec: null, audio: 'aac', maxDurDelta: 0.5 } },
+  { f: 'audio.flac', modes: ['turbo'], expect: { ps5: null, videoCodec: null, audio: 'aac', maxDurDelta: 0.5 } },
+  { f: 'audio.m4a', modes: ['turbo'], expect: { ps5: null, videoCodec: null, audio: 'aac', maxDurDelta: 0.5 } },
+  { f: 'audio.ogg', modes: ['turbo'], expect: { ps5: null, videoCodec: null, audio: 'aac', maxDurDelta: 0.6 } },
+  { f: 'audio.wav', modes: ['turbo'], expect: { ps5: null, videoCodec: null, audio: 'aac', maxDurDelta: 0.5 } },
+  { f: 'audio-71.wav', modes: ['turbo'], expect: { ps5: null, videoCodec: null, audio: 'present', maxDurDelta: 0.5, allowChannelFallback: true } },
+  { f: 'large-1080p.mp4', modes: ['turbo'], expect: { ps5: 'official', videoCodec: 'h264', w: 1920, h: 1080, audio: 'aac', maxDurDelta: 0.5 }, large: true },
+];
+
+const GARBAGE = [
+  { f: 'garbage.avi', bytes: 'RIFF....AVI LIST broken header not a real container', note: 'unsupported container must show honest error' },
+  { f: 'garbage.txt', bytes: 'this is not media at all', note: 'non-media file must show honest error' },
+];
+
+async function main() {
+  const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : null;
+  const quick = process.argv.includes('--quick');
+  const ffprobe = findFfprobe();
+  const outDir = join(RESULTS, 'out-browser');
+  mkdirSync(outDir, { recursive: true });
+  mkdirSync(RESULTS, { recursive: true });
+
+  // write garbage fixtures
+  for (const g of GARBAGE) writeFileSync(join(FIX, g.f), g.bytes);
+
+  const { server, url } = await startServer();
+  console.log(`[e2e] server ${url}`);
+
+  // Prefer Chrome for Testing (proprietary codecs: H.264/AAC encode+decode,
+  // HEVC decode). CHROME_PATH=/abs/chrome overrides; CHROME_PATH=playwright
+  // makes playwright-core resolve its own build; unset → sandbox default.
+  let exe = process.env.CHROME_PATH || '/home/user/chrome/linux-159.0.8154.112/chrome-linux64/chrome';
+  if (exe === 'playwright') exe = undefined;
+  else if (exe && !(await import('node:fs')).existsSync(exe) && !process.env.CHROME_PATH) exe = undefined;
+
+  let browser, page;
+  {
+    const fresh = await launchBrowserPage();
+    browser = fresh.browser; page = fresh.page;
+  }
+  console.log('[e2e] site loaded, __nebula API present');
+
+  // ---- capability probe ---------------------------------------------------
+  const caps = await page.evaluate(async () => {
+    const probe = async (cfg) => { try { const r = await (cfg.audio ? AudioEncoder : VideoEncoder).isConfigSupported(cfg); return r.supported === true; } catch { return false; } };
+    const dprobe = async (cfg) => { try { const r = await (cfg.audio ? AudioDecoder : VideoDecoder).isConfigSupported(cfg); return r.supported === true; } catch { return false; } };
+    return {
+      h264Decode: await dprobe({ codec: 'avc1.640028', framerate: 30, codedWidth: 1920, codedHeight: 1080 }),
+      h264Encode: await probe({ codec: 'avc1.640028', width: 1920, height: 1080, bitrate: 5e6, framerate: 30 }),
+      hevcDecode: await dprobe({ codec: 'hev1.1.6.L93.B0', framerate: 30, codedWidth: 1920, codedHeight: 1080 }),
+      av1Decode: await dprobe({ codec: 'av01.0.04M.08', framerate: 30, codedWidth: 1280, codedHeight: 720 }),
+      vp9Decode: await dprobe({ codec: 'vp09.00.10.08', framerate: 30, codedWidth: 1280, codedHeight: 720 }),
+      aacEncode: await probe({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 }),
+      aacEncode6: await probe({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 6, bitrate: 448000 }),
+      aacDecode: await dprobe({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2 }),
+    };
+  });
+  console.log('[e2e] platform capabilities:', JSON.stringify(caps));
+
+  // ---- self test ------------------------------------------------------------
+  const selfTest = await page.evaluate(() => window.__nebula.runSelfTest());
+  console.log(`[e2e] in-page self-test: ${selfTest.passed}/${selfTest.total} passed`);
+  if (selfTest.failed > 0) {
+    for (const c of selfTest.checks.filter((x) => !x.pass)) console.log('  ✗', c.name, c.detail);
+  }
+
+  // ---- E2E matrix -----------------------------------------------------------
+  const rows = [];
+  let pass = 0, pskip = 0, fail = 0;
+  let casesSinceReload = 0;
+
+  async function launchBrowserPage() {
+    const b = await chromium.launch({
+      executablePath: exe,
+      args: ['--no-sandbox', '--disable-dev-shm-usage', '--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required'],
+    });
+    const p = await b.newPage({ viewport: { width: 1440, height: 900 } });
+    p.on('console', (msg) => { if (/error/i.test(msg.type())) console.log('    [console.error]', msg.text().slice(0, 200)); });
+    p.on('pageerror', (err) => console.log('    [pageerror]', String(err).slice(0, 200)));
+    await p.goto(url + '?debug', { waitUntil: 'load', timeout: 60000 });
+    await p.waitForFunction(() => window.__nebula && window.__nebula.version, null, { timeout: 30000 });
+    await p.evaluate(() => localStorage.setItem('nc_autoCover', 'off'));
+    await p.reload({ waitUntil: 'load' });
+    await p.waitForFunction(() => window.__nebula && window.__nebula.version, null, { timeout: 30000 });
+    return { browser: b, page: p };
+  }
+
+  // Renderer heap grows across many in-page conversions (fixtures up to 136MB);
+  // reload every few cases — and if the tab is too far gone to reload, relaunch
+  // the whole browser and re-point the handles.
+  async function freshPageIfDue(force = false) {
+    if (!force && casesSinceReload < 6) return;
+    try {
+      await page.reload({ waitUntil: 'load' });
+      await page.waitForFunction(() => window.__nebula && window.__nebula.version, null, { timeout: 30000 });
+    } catch {
+      console.log('  ↻ page too poisoned to reload — relaunching browser');
+      try { await browser.close(); } catch { /* already dead */ }
+      const fresh = await launchBrowserPage();
+      browser = fresh.browser; page = fresh.page;
+    }
+    casesSinceReload = 0;
+  }
+
+  async function convertCase(fixture, mode, expect, tag, attempt = 0) {
+    const srcPath = join(FIX, fixture);
+    const row = { case: `${fixture} [${mode}]`, status: 'unknown', note: '' };
+    try {
+      await page.setInputFiles('#fileInput', srcPath);
+      // wait for the app to finish its own analysis of the file
+      await page.waitForFunction(
+        (name) => window.__nebula.getState().file === name && window.__nebula.getState().analysis,
+        fixture, { timeout: 30000 },
+      );
+      const analysis = await page.evaluate(() => window.__nebula.getState().analysis);
+
+      // kick conversion in-page (real pipeline, BufferTarget)
+      const convP = page.evaluate(async (m) => {
+        const file = window.__nebula.getCurrentFile();
+        const res = await window.__nebula.convertToBuffer(file, { mode: m });
+        return { size: res.bytes.length, analysis: res.analysis, discarded: res.discardedTracks };
+      }, mode);
+
+      const result = await Promise.race([
+        convP,
+        new Promise((_, rej) => setTimeout(() => rej(new Error('conversion timeout')), quick ? 60000 : 300000)),
+      ]);
+
+      // pull bytes in chunks (and release the in-page buffer afterwards)
+      const outPath = join(outDir, fixture.replace(/\.[^.]+$/, '') + '.' + mode + '.mp4');
+      const buf = await pullOutputBytes(result.size);
+      if (buf.length !== result.size) throw new Error(`byte transfer mismatch ${buf.length} vs ${result.size}`);
+      wfs(outPath, buf);
+
+      // ffprobe validation
+      const out = sumStreams(await probeJson(ffprobe, outPath));
+      row.out = out;
+      row.analysisVideo = analysis?.video || null;
+
+      const issues = [];
+      if (expect.videoCodec && out.video?.codec !== expect.videoCodec) issues.push(`video codec ${out.video?.codec} ≠ ${expect.videoCodec}`);
+      if (expect.w && (out.video?.w !== expect.w || out.video?.h !== expect.h)) issues.push(`res ${out.video?.w}x${out.video?.h} ≠ ${expect.w}x${expect.h}`);
+
+      // Formal PS5-spec validation via the ps5-validate agent
+      if (expect.ps5) {
+        const ps5 = await validatePs5(outPath, { allowHevc: expect.ps5 === 'community' });
+        row.ps5 = { official: ps5.official, ps5Ready: ps5.ps5Ready, issues: ps5.issues };
+        if (expect.ps5 === 'official' && !ps5.official) issues.push(`not OFFICIAL PS5: ${ps5.issues.join(', ') || ps5.notes.join(', ')}`);
+        if (expect.ps5 === 'community' && !ps5.ps5Ready) issues.push(`not PS5-ready even community-wide: ${ps5.issues.join(', ')}`);
+      }
+
+      if (expect.audio === 'aac') {
+        if (!out.audio.length) issues.push('audio track missing');
+        else if (!out.audio.every((a) => a.codec === 'aac')) issues.push(`audio codec ${out.audio.map((a) => a.codec).join(',')} ≠ aac`);
+      } else if (expect.audio === 'present') {
+        if (!out.audio.length) issues.push('audio track missing entirely');
+      }
+      if (expect.videoCodec === null && out.video) issues.push('unexpected video track in audio-only output');
+      if (expect.ps5 === 'official' && out.video && out.video.codec !== 'h264') issues.push('not official (video not h264)');
+      if (expect.maxDurDelta !== undefined) {
+        let srcDur = 0;
+        try { srcDur = sumStreams(await probeJson(ffprobe, srcPath)).duration; } catch { /* TS */ }
+        if (srcDur) {
+          const d = Math.abs((out.duration || 0) - srcDur);
+          if (d > expect.maxDurDelta) issues.push(`duration drift ${d.toFixed(3)}s > ${expect.maxDurDelta}s`);
+          row.durDelta = d;
+        }
+      }
+
+      if (issues.length) {
+        row.status = 'fail'; row.note = issues.join('; '); fail++;
+        console.log(`  ✗ ${row.case} — ${row.note}`);
+      } else {
+        row.status = 'pass';
+        row.note = `${out.video ? `${out.video.codec} ${out.video.w}x${out.video.h}` : 'audio-only'} ${out.audio.map((a) => `${a.codec}/${a.channels}ch`).join(',') || ''} ${buf.length} bytes` + (result.discarded.length ? ` [discarded: ${result.discarded.map((d) => d.kind + ':' + d.reason).join(', ')}]` : '');
+        pass++;
+        console.log(`  ✓ ${row.case} — ${row.note}`);
+      }
+    } catch (e) {
+      const msg = (e?.message || String(e)).split('\n')[0];
+      // Renderer crash (big in-page conversions can OOM the tab): reload and retry once.
+      if (/Target crashed|Target closed|page has been closed/i.test(msg) && attempt < 1) {
+        console.log(`  ↻ ${row.case} — renderer crashed, reloading page and retrying`);
+        await freshPageIfDue(true);
+        return convertCase(fixture, mode, expect, tag, attempt + 1);
+      }
+      if (/not supported|unsupported|NotSupported|cannot decode|cannot encode/i.test(msg)) {
+        row.status = 'skip'; row.note = 'platform: ' + msg.slice(0, 500); pskip++;
+        console.log(`  ~ ${row.case} — ${row.note}`);
+      } else {
+        row.status = 'fail'; row.note = msg.slice(0, 160); fail++;
+        console.log(`  ✗ ${row.case} — ${row.note}`);
+      }
+    }
+    rows.push(row);
+  }
+
+  for (const item of MATRIX) {
+    if (only && !item.f.includes(only)) continue;
+    for (const mode of item.modes) {
+      // HEVC proof needs HEVC decode; skip early if the platform can't.
+      if (mode === 'proof' && item.f.includes('hevc') && !caps.hevcDecode) {
+        rows.push({ case: `${item.f} [proof]`, status: 'skip', note: 'platform: no HEVC decode in headless browser' });
+        pskip++; console.log(`  ~ ${item.f} [proof] — skipped (no HEVC decode)`);
+        continue;
+      }
+      if (item.large) await freshPageIfDue(true); // big in-page buffer: start clean
+      casesSinceReload++;
+      await convertCase(item.f, mode, item.expect, item);
+      if (item.large) await freshPageIfDue(true); // don't touch a tab at the memory edge
+      else {
+        try { await page.evaluate(() => { try { window.__nebula.disposeInput(); } catch { } }); }
+        catch { await freshPageIfDue(true); } // tab may have crashed on the dispose itself
+      }
+    }
+  }
+
+  // ---- cover-art flow -------------------------------------------------------
+  await freshPageIfDue(true); // guaranteed-fresh renderer for the cover cases
+  async function pullOutputBytes(resultSize) {
+    const b64parts = [];
+    for (let off = 0; off < resultSize; off += 6 * 1024 * 1024) {
+      b64parts.push(await page.evaluate((o) => window.__nebula.resultChunk(o, 6 * 1024 * 1024), off));
+    }
+    // release the retained output buffer in-page right after reading it —
+    // keeps renderer memory flat across many conversions (136MB case!)
+    await page.evaluate(() => { try { window.__nebula.releaseResult(); } catch { } });
+    return Buffer.from(b64parts.join(''), 'base64');
+  }
+
+  // Case A: deterministic embed — attach a generated poster, convert, verify
+  // the MP4 carries exactly one attached_pic stream plus the parsed title tag.
+  {
+    const row = { case: 'cover: embedded poster (video)', status: 'unknown', note: '' };
+    try {
+      const posterPath = join(RESULTS, 'poster.jpg');
+      try { await stat(posterPath); } catch {
+        await execFileP(findFfmpeg(), ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=600x900:duration=1', '-frames:v', '1', '-q:v', '3', posterPath]);
+      }
+      const posterB64 = (await readFile(posterPath)).toString('base64');
+      await page.setInputFiles('#fileInput', join(FIX, '1080p60.mp4'));
+      await page.waitForFunction((n) => window.__nebula.getState().file === n && window.__nebula.getState().analysis, '1080p60.mp4', { timeout: 30000 });
+      const setRes = await page.evaluate((b64) => window.__nebula.setCoverFromData(b64, 'image/jpeg', 'manual', 'Agent poster'), posterB64);
+      const title = await page.evaluate(() => window.__nebula.getParsedTitle()?.title);
+      const size = await page.evaluate(async () => (await window.__nebula.convertToBuffer(window.__nebula.getCurrentFile(), { mode: 'turbo' })).bytes.length);
+      const buf = await pullOutputBytes(size);
+      const outPath = join(outDir, 'cover-embed-video.mp4');
+      writeFileSync(outPath, buf);
+      const data = await probeJson(ffprobe, outPath);
+      const pics = (data.streams || []).filter((s) => s.disposition?.attached_pic === 1);
+      const outTitle = data.format?.tags?.title;
+      if (pics.length === 1 && pics[0].codec_name === 'mjpeg' && outTitle === title) {
+        row.status = 'pass';
+        row.note = `attached_pic mjpeg ${setRes.bytes}B + title="${outTitle}" in ${buf.length}B MP4`;
+        pass++; console.log(`  ✓ ${row.case} — ${row.note}`);
+      } else {
+        row.status = 'fail';
+        row.note = `pics=${pics.length} codec=${pics[0]?.codec_name} title=${JSON.stringify(outTitle)} expected="${title}"`;
+        fail++; console.log(`  ✗ ${row.case} — ${row.note}`);
+      }
+      await page.evaluate(() => window.__nebula.clearCover());
+      await page.evaluate(() => { try { window.__nebula.disposeInput(); } catch { } });
+      rows.push(row);
+    } catch (e) {
+      row.status = 'fail'; row.note = (e?.message || String(e)).slice(0, 160); fail++;
+      console.log(`  ✗ ${row.case} — ${row.note}`); rows.push(row);
+    }
+  }
+
+  // Case B: LIVE automatic lookup — movie-named file → parsed title → poster
+  // search (iTunes/Wikipedia) → embed → verify. Network-tolerant skip.
+  {
+    const row = { case: 'cover: auto lookup from filename (live)', status: 'unknown', note: '' };
+    try {
+      // a fixture named like a real movie release
+      const movieFixture = join(FIX, 'The.Matrix.1999.1080p.BluRay.x264-E2E.mov');
+      await execFileP(findFfmpeg(), ['-y', '-v', 'error', '-i', join(FIX, 'clip.mov'), '-c', 'copy', movieFixture]);
+      await page.evaluate(() => localStorage.removeItem('nc_autoCover')); // auto-find ON
+      await page.reload({ waitUntil: 'load' });
+      await page.waitForFunction(() => window.__nebula && window.__nebula.version, null, { timeout: 30000 });
+      await page.setInputFiles('#fileInput', movieFixture);
+      await page.waitForFunction((n) => window.__nebula.getState().file === n && window.__nebula.getState().analysis, 'The.Matrix.1999.1080p.BluRay.x264-E2E.mov', { timeout: 30000 });
+      // wait for the auto lookup to finish (busy flag + result)
+      await page.waitForFunction(() => window.__nebula.getState().cover || true, null, { timeout: 30000 });
+      await page.waitForTimeout(2500);
+      const cover = await page.evaluate(() => window.__nebula.getCover());
+      const parsed = await page.evaluate(() => window.__nebula.getParsedTitle());
+      if (!cover) {
+        row.status = 'skip'; row.note = 'no network / no match for ' + JSON.stringify(parsed);
+        pskip++; console.log(`  ~ ${row.case} — ${row.note}`);
+      } else {
+        const size = await page.evaluate(async () => (await window.__nebula.convertToBuffer(window.__nebula.getCurrentFile(), { mode: 'turbo' })).bytes.length);
+        const buf = await pullOutputBytes(size);
+        const outPath = join(outDir, 'cover-embed-live.mp4');
+        writeFileSync(outPath, buf);
+        const data = await probeJson(ffprobe, outPath);
+        const pics = (data.streams || []).filter((s) => s.disposition?.attached_pic === 1);
+        if (pics.length === 1 && data.format?.tags?.title === parsed.title) {
+          row.status = 'pass';
+          row.note = `auto-found via ${cover.source} ("${cover.label}", ${cover.bytes}B) → attached_pic in MP4, title="${data.format?.tags?.title}"`;
+          pass++; console.log(`  ✓ ${row.case} — ${row.note}`);
+        } else {
+          row.status = 'fail'; row.note = `pics=${pics.length} title=${JSON.stringify(data.format?.tags?.title)} vs ${JSON.stringify(parsed.title)}`;
+          fail++; console.log(`  ✗ ${row.case} — ${row.note}`);
+        }
+      }
+      await page.evaluate(() => { try { window.__nebula.disposeInput(); } catch { } });
+      rows.push(row);
+    } catch (e) {
+      row.status = 'fail'; row.note = (e?.message || String(e)).slice(0, 160); fail++;
+      console.log(`  ✗ ${row.case} — ${row.note}`); rows.push(row);
+    }
+  }
+
+  // ---- garbage / unsupported honesty ---------------------------------------
+  for (const g of GARBAGE) {
+    const row = { case: `honesty: ${g.f}`, status: 'unknown', note: '' };
+    try {
+      await page.setInputFiles('#fileInput', join(FIX, g.f));
+      await page.waitForTimeout(1500);
+      const st = await page.evaluate(() => window.__nebula.getState());
+      const errVisible = await page.evaluate(() => {
+        const el = document.getElementById('errorBox');
+        return el ? (el.textContent || '').trim().length > 10 && el.offsetParent !== null : false;
+      });
+      if (errVisible) { row.status = 'pass'; row.note = 'honest error shown'; pass++; console.log(`  ✓ ${row.case} — honest error shown`); }
+      else { row.status = 'fail'; row.note = 'no visible honest error; state=' + JSON.stringify(st.analysis); fail++; console.log(`  ✗ ${row.case} — no honest error shown`); }
+    } catch (e) {
+      row.status = 'fail'; row.note = (e?.message || '').slice(0, 120); fail++;
+      console.log(`  ✗ ${row.case} — ${row.note}`);
+    }
+    rows.push(row);
+  }
+
+  await browser.close();
+  server.close();
+
+  const report = {
+    caps, selfTest,
+    summary: { pass, platformSkip: pskip, fail, total: rows.length },
+    rows,
+  };
+  writeFileSync(join(RESULTS, 'e2e-report.json'), JSON.stringify(report, null, 2));
+  console.log(`\n[e2e-convert] PASS ${pass} · PLATFORM-SKIP ${pskip} · FAIL ${fail}  (report: results/e2e-report.json)`);
+  if (fail > 0 || selfTest.failed > 0) process.exitCode = 1;
+  process.exit(process.exitCode || 0);
+}
+main().catch((e) => { console.error(e); process.exit(1); });

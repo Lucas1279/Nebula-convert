@@ -1,0 +1,109 @@
+// Agent: unit-logic
+// Pure, fast, no-browser unit tests for the engine-logic.js helpers.
+// These are the same assertions the in-browser self-test runs, plus a few extras.
+import {
+  avcCompliance, hevcLevel, inferPs5VideoStatus, audioPolicyFor, cap4kHeight,
+  classifyFile, isAudioContainer, compressPlan, planFor, codecLabel, parseMovieTitle,
+  PS5_MAX_WIDTH, PS5_MAX_HEIGHT,
+} from '../../docs/engine-logic.js';
+
+let passed = 0, failed = 0;
+const results = [];
+function check(name, cond, detail = '') {
+  const ok = !!cond;
+  if (ok) passed++; else failed++;
+  results.push({ name, pass: ok, detail: ok ? '' : String(detail) });
+}
+
+// --- avcCompliance ---
+check('avc High L5.2 ok', avcCompliance('avc1.64002A').ok === true, JSON.stringify(avcCompliance('avc1.64002A')));
+check('avc Baseline L4.0 ok', avcCompliance('avc1.420028').ok === true);
+check('avc High L6.0 not ok', avcCompliance('avc1.64003C').ok === false);
+check('avc unknown string => fallback ok', avcCompliance('not-a-codec', true).ok === true);
+check('avc unknown string => fallback false', avcCompliance('not-a-codec', false).ok === false);
+
+// --- hevcLevel ---
+check('hevc L153 => 5.1', hevcLevel('hvc1.1.6.L153.B0') === 5.1);
+check('hevc L120 => 4.0', hevcLevel('hvc1.2.0.L120.B0') === 4.0);
+check('hevc no level => null', hevcLevel('hvc1.1.6') === null);
+
+// --- inferPs5VideoStatus ---
+check('4K H.264 High => official', inferPs5VideoStatus({ codec: 'avc', avc: { ok: true }, dw: 3840, dh: 2160 }) === 'official');
+check('1080p H.264 High => official', inferPs5VideoStatus({ codec: 'avc', avc: { ok: true }, dw: 1920, dh: 1080 }) === 'official');
+check('H.264 >4096 width => not official', inferPs5VideoStatus({ codec: 'avc', avc: { ok: true }, dw: 7680, dh: 4320 }) === 'incompatible');
+check('HEVC L5.1 => community', inferPs5VideoStatus({ codec: 'hevc', hLevel: 5.1 }) === 'community');
+check('HEVC L6.0 => incompatible', inferPs5VideoStatus({ codec: 'hevc', hLevel: 6.0 }) === 'incompatible');
+check('AV1 => incompatible', inferPs5VideoStatus({ codec: 'av1' }) === 'incompatible');
+check('audio-only (null) => none', inferPs5VideoStatus(null) === 'none');
+
+// --- audioPolicyFor (richness: preserve channels) ---
+check('AAC => copy', audioPolicyFor({ codec: 'aac', channels: 2 }).action === 'copy');
+check('AC-3 stereo => reencode 2ch 192k', (() => { const p = audioPolicyFor({ codec: 'ac3', channels: 2 }); return p.action === 'reencode' && p.channels === 2 && p.bitrate === 192000; })());
+check('E-AC-3 5.1 => reencode 6ch 448k', (() => { const p = audioPolicyFor({ codec: 'eac3', channels: 6 }); return p.action === 'reencode' && p.channels === 6 && p.bitrate === 448000; })());
+check('TrueHD 7.1 => reencode 8ch 768k', (() => { const p = audioPolicyFor({ codec: 'truehd', channels: 8 }); return p.channels === 8 && p.bitrate === 768000; })());
+check('DTS 5.1 => reencode 6ch', audioPolicyFor({ codec: 'dts', channels: 6 }).channels === 6);
+check('Opus mono => reencode 1ch', audioPolicyFor({ codec: 'opus', channels: 1 }).channels === 1);
+
+// --- cap4kHeight ---
+check('4K => 2160', cap4kHeight({ dh: 3840, dw: 2160 }) === 2160);
+check('>4096 width => 2160', cap4kHeight({ dh: 2160, dw: 7680 }) === 2160);
+check('1080p => 0', cap4kHeight({ dh: 1080, dw: 1920 }) === 0);
+check('null => 0', cap4kHeight(null) === 0);
+
+// --- classifyFile ---
+check('classify .mkv => video', classifyFile('movie.mkv').kind === 'video');
+check('classify .mp3 => audio', classifyFile('song.mp3').kind === 'audio');
+check('classify .wav => audio', isAudioContainer('a.wav') === true);
+check('classify .avi => unsupported', classifyFile('old.avi').unsupported === true);
+check('classify .wmv => unsupported', classifyFile('old.wmv').unsupported === true);
+check('classify .flv => unsupported', classifyFile('old.flv').unsupported === true);
+check('classify .vob => unsupported', classifyFile('title.vob').unsupported === true);
+check('PS5 max constants', PS5_MAX_WIDTH === 4096 && PS5_MAX_HEIGHT === 2160);
+
+// --- compressPlan (pure) ---
+const cp = compressPlan({ resCap: 0, quality: 'medium', codecPref: 'avc', fpsCap: 0, canHevc: false }, { vinfo: { dh: 3840, dw: 2160, fps: 24 } });
+check('compressPlan 4K scales vbr above base', cp.vbr > 5e6, `vbr=${cp.vbr}`);
+const cpHevc = compressPlan({ resCap: 0, quality: 'medium', codecPref: 'hevc', fpsCap: 0, canHevc: true }, { vinfo: { dh: 1920, dw: 1080, fps: 30 } });
+check('compressPlan hevc chosen when canHevc', cpHevc.codec === 'hevc');
+const cpCap = compressPlan({ resCap: 1080, quality: 'high', codecPref: 'avc', fpsCap: 30, canHevc: false }, { vinfo: { dh: 2160, dw: 3840, fps: 60 } });
+check('compressPlan resCap => h=1080', cpCap.h === 1080, `h=${cpCap.h}`);
+check('compressPlan fpsCap => fps=30', cpCap.fps === 30, `fps=${cpCap.fps}`);
+
+// --- planFor (pure) ---
+const a4k = { vinfo: { codec: 'hevc', hLevel: 5.0, dw: 3840, dh: 2160 }, ainfos: [{ codec: 'eac3', channels: 6 }], videoStatus: 'community', subCount: 0 };
+const turboPlan = planFor('turbo', a4k);
+check('planFor turbo copies 4K video', turboPlan.video?.action === 'copy');
+check('planFor turbo re-encodes E-AC-3 audio', turboPlan.audio[0].action === 'reencode');
+const proofPlan = planFor('proof', { vinfo: { codec: 'av1', dw: 1920, dh: 1080 }, ainfos: [{ codec: 'opus', channels: 2 }], videoStatus: 'incompatible', subCount: 0 });
+check('planFor proof re-encodes AV1 video', proofPlan.video?.action === 'reencode');
+check('planFor proof re-encodes opus audio', proofPlan.audio[0].action === 'reencode');
+const audioOnly = { vinfo: null, ainfos: [{ codec: 'mp3', channels: 2 }], videoStatus: 'none', subCount: 0 };
+const audioPlan = planFor('turbo', audioOnly);
+check('planFor audio-only has no video', audioPlan.video === null && audioPlan.audio[0].action === 'reencode');
+
+// --- codecLabel ---
+check('codecLabel avc', codecLabel('avc') === 'H.264/AVC');
+check('codecLabel unknown', codecLabel('zzz') === 'ZZZ');
+
+// --- parseMovieTitle (cover-art filename parsing) ---
+const t = (f) => parseMovieTitle(f);
+const tj = (f) => JSON.stringify([t(f).title, t(f).year]);
+check('parse: scene dots + group', tj('The.Matrix.1999.1080p.BluRay.x264-YIFY.mkv') === '["The Matrix",1999]', tj('The.Matrix.1999.1080p.BluRay.x264-YIFY.mkv'));
+check('parse: parens + brackets', tj('Inception (2010) [1080p] [YTS.AM].mp4') === '["Inception",2010]');
+check('parse: title containing a year-like number', tj('Blade.Runner.2049.2017.2160p.WEB-DL.mkv') === '["Blade Runner 2049",2017]');
+check('parse: year in parens after title-year', tj('2012 (2009).mkv') === '["2012",2009]');
+check('parse: plain name', tj('movie.mp4') === '["movie",null]');
+check('parse: keeps human dash', t('Artist - Song Name (2021).flac').title === 'Artist - Song Name');
+check('parse: 4K tag stripped', t('My.Cool.Video.4K.mp4').title === 'My Cool Video');
+check('parse: multi-tag blob', t('Spider-Man.Across.the.Spider-Verse.2023.1080p.WEB-DL.DD5.1.Atmos.H.264-GalaxyRG.mkv').title === 'Spider-Man Across the Spider-Verse');
+check('parse: query includes year', t('Oppenheimer.2023.1080p.mp4').query === 'Oppenheimer 2023');
+check('parse: audio album folder style', t('Kind.of.Blue..Miles.Davis.flac').title === 'Kind of Blue Miles Davis');
+check('parse: junk-free double ext', t('My.Home.Movie.final.cut.mkv').title === 'My Home Movie final cut');
+check('parse: empty/null safe', t('').title === '' && t(null).title === '');
+check('parse: TV episode marker', t('Show.S02E05.720p.WEB.x265.mkv').title === 'Show');
+
+console.log(`\n[unit-logic] ${passed} passed, ${failed} failed, ${passed + failed} total`);
+for (const r of results) if (!r.pass) console.log(`  ✗ ${r.name}  ${r.detail}`);
+
+export const summary = { agent: 'unit-logic', passed, failed, total: passed + failed, results };
+if (failed > 0) process.exitCode = 1;

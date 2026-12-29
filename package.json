@@ -1,0 +1,32 @@
+{
+  "name": "nebulaconvert-v2",
+  "version": "2.0.0",
+  "type": "module",
+  "main": "site/app.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "node tests/run-all.mjs",
+    "test:unit": "node tests/agents/unit-logic.mjs",
+    "test:cover": "node tests/agents/cover-art.mjs",
+    "test:probe": "node tests/agents/fixture-probe.mjs",
+    "test:e2e": "node tests/agents/e2e-convert.mjs",
+    "serve": "node tests/serve.mjs"
+  },
+  "keywords": [
+    "mp4",
+    "ps5",
+    "4k",
+    "conversion",
+    "mediabunny",
+    "webcodecs"
+  ],
+  "author": "",
+  "license": "MPL-2.0",
+  "description": "NebulaConvert v2 — universal file → PS5-ready MP4, 100% local. 4K, large & small files, audio sync, rich audio.",
+  "dependencies": {
+    "mediabunny": "^1.62.1",
+    "playwright-core": "^1.49.1"
+  }
+}

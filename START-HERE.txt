@@ -1,0 +1,35 @@
+🚀 UPLOAD-TO-GITHUB — everything inside this folder goes into GitHub's upload box.
+=====================================================================================
+
+STEP 1 — open your repo "Nebula-convert" on github.com and make sure you are on
+         the "main" branch, then click  "Add file" → "Upload files".
+
+STEP 2 — reveal the hidden files first!  In this Finder window press:
+
+             ⌘ ⇧ .        (Command + Shift + Period)
+
+         so the ".github" and ".gitignore" items appear.
+
+STEP 3 — drag EVERYTHING you see here (all files AND all folders:
+         .github, .gitignore, LICENSE, package.json, package-lock.json,
+         README-OFFLINE.txt, README.md, docs, scripts, tests)
+         into the GitHub upload box, and commit to "main".
+
+STEP 4 — turn on the website (one time):
+         Settings → Pages →  Branch: "main"   Folder: "/docs"  →  Save.
+         (If GitHub asks, confirm "Deploy from a branch".)
+
+DONE — after ~1 minute your converter is live at
+       https://lucas1279.github.io/Nebula-convert/
+       and the offline launcher downloads from
+       https://lucas1279.github.io/Nebula-convert/downloads/NebulaConvert.command
+
+WHY "docs"?  GitHub Pages can only serve from the repo root or a "/docs"
+folder on a branch. Your website files therefore live in docs/ — that is the
+same site, byte for byte, that used to be in the "site" folder.
+
+Want CI test runs too?  Nothing to do — the hidden ".github/workflows/ci.yml"
+you revealed in step 2 does it automatically on every commit.
+
+Updating later: change files in this folder, then upload just the changed
+ones the same way (GitHub replaces files with the same name).

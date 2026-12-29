@@ -1,80 +1,92 @@
-# 🎬 NebulaConvert
+# 🌌 NebulaConvert — any media → PS5-ready MP4, 100% local
 
-**MKV (and other common media containers) → MP4 for PS5 and Mac, entirely in your browser.** Codec compatibility depends on the selected mode and the browser’s hardware support.
-Sister project of [Nebula ISO2GOD](https://lucas1279.github.io/nebula-iso2god/) — same nebula theme, new mission:
-drop in a movie, get a clean MP4 you can put on a USB stick and play on a PS5 (and double-click on a Mac).
+**Website:** https://lucas1279.github.io/Nebula-convert/ · Sibling of [Nebula ISO2GOD](https://lucas1279.github.io/nebula-iso2god/)
 
-No uploads. No server. No install. Nothing ever leaves your machine.
+Convert MKV, WebM, MOV, MPEG-TS/M2TS, MP4 — and audio files (MP3/FLAC/WAV/M4A/OGG) — into a
+PS5-ready MP4 **entirely in your browser**. Nothing is uploaded; there is no server.
 
-## Try it now (this sandbox)
+- **Turbo remux** — video copied bit-for-bit, incompatible audio rebuilt as AAC-LC
+- **PS5-proof** — re-encodes anything to Sony's official combo (H.264 High ≤ L5.2 + AAC-LC)
+- **Compress** — resolution/quality targets with live size estimates
+- **4K end-to-end** — 4K H.264/HEVC remux and VP9→H.264 4K re-encode, capped to PS5's 4096×2160
+- **Rich audio** — 5.1 (448 kbps) and 7.1 (768 kbps) AAC layouts preserved; mono/stereo copy
+- **Cover art** — parses the title from the filename, finds the poster via iTunes/Wikipedia and embeds it in the MP4 `covr` atom (opt-out; only the title string is sent)
+- **Audio sync** — duration drift asserted ≤ 0.3–0.6 s across the whole test matrix
+- **Honest limits** — AVI/WMV/FLV/VOB and MPEG-2/VC-1 can't be decoded by browsers; the app says so immediately instead of failing mysteriously
 
-The site is live on the preview port (see the live preview panel), or run:
+## Run it offline (macOS, one command)
 
-```bash
-cd /home/user/nebulaconvert
-python3 server.py          # serves site/ on 0.0.0.0:8000
+Download **`NebulaConvert.command`** (from the site footer, or `docs/downloads/`) and double-click it.
+It is self-extracting — the entire website is embedded — starts a tiny local web server and opens
+your browser at `http://127.0.0.1:8765`. No Python/Node knowledge needed; if no server runtime is
+available it tells you. Works offline after download.
+
+Linux/Windows(WSL): run `NebulaConvert.command` in a terminal (bash) — it detects `python3`, `python`, `ruby` or `node`.
+
+## Deploy to GitHub Pages
+
+The website lives in `docs/` (GitHub Pages can serve `main` + `/docs` directly):
+
+1. Upload everything in this folder to your repo's `main` branch (see `START-HERE.txt`).
+2. Settings → Pages → Branch `main`, Folder `/docs` → Save.
+3. No build step — it's a static site. Prefer a `gh-pages` branch? Run `./scripts/publish-ghpages.sh` (mirrors `docs/` → `ghpages/`) and deploy that instead.
+
+## Develop
+
+```
+npm install
+npm run serve          # http://127.0.0.1:<port>/  (serves site/)
 ```
 
-Then open `http://localhost:8000` (Chrome/Edge can save to a chosen path; Safari uses an OPFS-staged browser download when available).
+Engine code lives in `docs/` (`app.js` + pure logic in `engine-logic.js` + `cover-art.js`),
+vendored engine in `docs/vendor/` (Mediabunny 1.62.1 + local WASM AAC/AC-3/Opus codecs).
 
-## Deploy it (it’s fully static)
-
-`ghpages/` is the publish-ready package (Opus timestamp-trace diagnostic: `NebulaConvert-Opus-Timestamp-Trace.zip`): upload its contents to GitHub Pages,
-Netlify, any web host. It includes `.nojekyll` and a README with step-by-step publish instructions.
-GitHub Pages serves it over **HTTPS**, which is exactly what WebCodecs + File System Access need.
+## Test suite (6 agents, all green)
 
 ```
-ghpages/
-├── index.html          # theme + UI (single file, inline CSS)
-├── app.js              # conversion logic (ES module)
-├── vendor/mediabunny.js  # Mediabunny + AC-3/E-AC-3/Opus decoders and AAC-LC WASM fallback (~2.9 MB)
-├── .nojekyll
-└── README.md           # publish instructions
+npm test               # everything: unit → cover → probe → engine remux → browser E2E
+node tests/run-all.mjs --no-e2e   # skip the browser suite
+npm run test:unit      # 57 pure-logic assertions (instant)
+npm run test:cover     # poster parsers + real MP4 covr embed round-trip
 ```
 
-Works from any base path (all URLs are relative) — verified from a `/nebulaconvert/` subpath.
-The dev copy lives in `site/` (served by `server.py`); keep both in sync if you edit.
+First time, generate the synthetic fixtures (~260 MB, needs ffmpeg):
+```
+./scripts/make-fixtures.sh
+```
 
-## How the requirements are met
-
-| Requirement | How |
+| Suite | What it proves |
 |---|---|
-| MKV / any video in, MP4 out | Reads MKV, WebM, MP4, MOV/M4V, M2TS/TS (AVCHD), OGG, MP3/FLAC/WAV via the `mediabunny` engine; writes a plain MP4. |
-| Plays on PS5 from USB | Official-safe output = **H.264 High Profile ≤ L5.2 + AAC-LC in MP4**. Turbo can remux HEVC or AV1 into MP4 without re-encoding video, but Sony does not list these codecs as the official USB profile; HEVC has community-reported PS5 playback, AV1 is not PS5-safe. PS5-proof must decode and re-encode non-H.264 video to H.264. |
-| Plays on Mac | H.264/AAC MP4 is the safest target; HEVC is also supported by modern QuickTime. AV1-in-MP4 playback depends on the Mac model/OS, so Turbo AV1 is not a universal Mac-playable file. `moov` is at the file start. |
-| 20 GB files | Input is read in chunks; output is streamed through `StreamTarget` to a chosen file in Chrome/Edge or to OPFS staging in Safari when supported. Large Safari outputs need enough origin-storage quota and free disk space. A 20 GB end-to-end browser conversion has not yet been run. |
-| Under 1 minute | Near a minute is possible only for a remux with little/no media transcoding. A synthetic 2-minute 5.1 Opus-silence → AAC test took 6.7 seconds in headless Chromium with the bundled WASM decoder/encoder; a 2-hour audio transcode could take several minutes (not tested on the Mac). A full AV1/HEVC-to-H.264 movie transcode is much longer than a remux. |
-| Works on Mac | Chrome/Edge can save directly to a chosen path. Safari uses OPFS as disk-backed temporary storage when available, then hands a File to the normal Downloads flow; the user cannot choose an arbitrary save path in Safari. Safari Private Browsing may not provide OPFS. |
-| Theme | Copied from your nebula-iso2god site: starfield canvas, drifting nebulas, planet SVG, gradient headline, glass panels, badges, progress & log styling. |
+| unit-logic | codec/level/PS5-status/audio-policy/4K/title parsing helpers |
+| cover-art | iTunes/Wikipedia parsers, mime sniffing, **covr embed round-trip (ffprobe-verified)**, live lookup |
+| fixture-probe | fixture manifest via ffprobe |
+| node-remux | the real Mediabunny engine in Node: every fixture → MP4, duration-drift checks |
+| e2e-convert | real Chrome (Chrome for Testing): full UI flow per fixture, bytes pulled out and validated, PS5 spec + honesty checks, cover-art flow |
+| ps5-validate | formal PS5 USB spec validator (standalone CLI) |
 
-## Conversion modes
+CI runs the Node suites on every push (`.github/workflows/ci.yml`); the browser suite runs
+wherever Chrome for Testing is available (`CHROME_PATH=… node tests/agents/e2e-convert.mjs`).
 
-1. **🚀 Turbo remux (default)** — repack with zero quality loss; only incompatible audio is re-encoded. Fastest by far.
-2. **🛡️ PS5-proof** — targets H.264 High + AAC-LC (video is copied when already compliant; other video needs browser decode + encode support and a full transcode).
-3. **🗜️ Compress smaller** — re-encode to a target size: resolution cap, quality preset, H.264/HEVC, fps cap, live size estimate.
+## Repository layout
 
-## QA performed (headless Chromium E2E in this workspace)
+```
+docs/                 the website (GitHub Pages serves this folder)
+  app.js              UI + conversion pipeline
+  engine-logic.js     pure, unit-tested helpers (no DOM)
+  cover-art.js        poster lookup (pure, fetch-injected)
+  vendor/             Mediabunny + WASM codec bundles + licenses
+tests/
+  agents/*.mjs        the six test agents
+  fixtures/           synthetic media (regenerate: scripts/make-fixtures.sh)
+  serve.mjs           static server for browser tests
+  run-all.mjs         orchestrator
+scripts/
+  make-fixtures.sh    regenerate fixtures with ffmpeg
+  publish-ghpages.sh  mirror docs/ → ghpages/
+  build-launcher.mjs  rebuild the self-extracting NebulaConvert.command
+```
 
-- `test-e2e.mjs` — upload → analysis → PS5 verdict → convert → download; ffprobe-verified H.264/AAC output.
-- `test-eac3-fallback.mjs` — E-AC-3 5.1 input converted to AAC-LC 5.1 in PS5-proof mode using local WASM decoder/encoder; full decode verified.
-- `test-opus-fallback.mjs` — synthetic AV1 + Opus 5.1 MKV remuxed to MP4 with AAC-LC 5.1; ffprobe, full decode, and 5.1 channel-tone mapping verified.
-- Timestamp diagnosis — the original movie and a synthetic duplicate-PTS fixture fail in Safari on output track 2 (AAC audio); repeated Opus PTS at 9.96s with zero packet duration are visible in the local trace. The 20-second LosslessCut excerpt passes, so it is not a reproduction.
-- Experimental Safari workaround — on Safari with 5.1 Opus input, use the bundled WASM AAC-LC encoder even if native AAC is available. A simulated-Safari Chromium test passed the duplicate-PTS fixture with full MP4 decode and 5.1 checks. The encoder keeps decoded PCM frames in order but derives AAC timestamps from a continuous sample clock; behavior on real Safari and the original movie still needs confirmation. It may be slower and normalizes malformed overlaps/gaps rather than preserving their invalid timestamps.
-- `test-safari-opfs.mjs` — browser-download path streamed through OPFS and downloaded; also tested the dedicated-worker synchronous OPFS fallback; both outputs full-decode verified.
-- `test-hevc-level.mjs` — verifies HEVC `L120` is parsed as decimal level_idc 120 (Level 4.0), not hexadecimal.
-- `test-e2e3.mjs` — the streaming save-to-disk path with a mocked File System Access API: byte-exact output
-  for a 15.7 MB file. The optional 1 GB browser test was skipped because its fixture is not present.
-- Node-level checks (`test-remux.cjs`, `test-stream.cjs`, `test-audio-opts.cjs`, `test-opts.cjs`) validated the
-  copy-vs-transcode policy, MP4 box layout, and option shapes. (Re-running them requires re-downloading a
-  static ffmpeg build for ffprobe; the E2E scripts only need `playwright-core` + the headless shell.)
+## License
 
-## Notes / honest limits
-
-- Local WASM fallbacks decode AC-3/E-AC-3 and Opus (mono/stereo plus standard Matroska 5.1 channel mapping), and encode AAC-LC when WebCodecs lacks support. AV1 can be remuxed into MP4 unchanged; converting it to H.264 for PS5 needs a working browser AV1 decoder and H.264 encoder, and a feature-length 4K transcode will take far longer than a remux. Other multichannel Opus mapping layouts have not been implemented/tested.
-- Safari does not expose a save-location picker. For large downloads, the app streams to OPFS (origin-private site storage) when available and then triggers a standard download; quota/free disk space still apply, and Safari Private Browsing may not provide OPFS. Both OPFS writer paths were exercised in Chromium with the picker disabled; actual Safari and a multi-GB Safari conversion still need verification.
-- Browsers cannot decode MPEG-2, VC-1 or MPEG-4 ASP (Xvid/DivX), so old AVI/VOB-era content can’t be converted
-  in-browser — the UI detects and explains that immediately.
-- PS5’s Media Gallery ignores embedded subtitles; subtitle tracks are dropped and reported in the log.
-- HDR (HEVC Main10) survives Turbo remux perfectly; forcing H.264 converts it to SDR (the UI warns).
-
-Media engine: [Mediabunny](https://mediabunny.dev/) (MPL-2.0). Theme: Nebula ISO2GOD.
+Site code: MIT. Media engine: [Mediabunny](https://mediabunny.dev/) MPL-2.0 (bundled, with WASM
+AAC encoder / AC-3 + Opus decoders — see `site/vendor/THIRD-PARTY-LICENSES.md`).
