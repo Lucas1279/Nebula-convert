@@ -8,9 +8,10 @@ import {
   CODEC_LABEL, codecLabel, avcCompliance, hevcLevel, inferPs5VideoStatus,
   audioPolicyFor, cap4kHeight, compressPlan as pureCompressPlan, planFor as purePlanFor,
   classifyFile, isAudioContainer, summarizeAnalysis, parseMovieTitle,
+  estimateVideoBitrate, stutterRisk, clampTrim, PRESETS, batchOutputName,
   PS5_MAX_WIDTH, PS5_MAX_HEIGHT,
 } from './engine-logic.js';
-import { findCover, detectImageMime } from './cover-art.js';
+import { findCover, detectImageMime, listCoverCandidates, fetchCandidateImage } from './cover-art.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -33,6 +34,10 @@ const els = {
   cancelBtn: $('cancelBtn'), logEl: $('logEl'),
   doneCard: $('doneCard'), doneBanner: $('doneBanner'), doneStats: $('doneStats'),
   dlAgainBtn: $('dlAgainBtn'), convertAnotherBtn: $('convertAnotherBtn'),
+  presetRow: $('presetRow'), trimRow: $('trimRow'), trimStart: $('trimStart'), trimEnd: $('trimEnd'),
+  adjRow: $('adjRow'), optRotate: $('optRotate'), optFlip: $('optFlip'),
+  queueStrip: $('queueStrip'), audioTracks: $('audioTracks'), candGrid: $('candGrid'),
+  fat32Note: $('fat32Note'), historyList: $('historyList'),
 };
 
 const hasSavePicker = typeof window.showSaveFilePicker === 'function';
@@ -46,6 +51,10 @@ const state = {
   t0: 0, timer: 0, bytesWritten: 0, maxProgress: 0,
   discardedTracks: [], lastResult: null,
   parsedTitle: null, coverImage: null, autoCoverTried: false,
+  // v2.1: batch queue, track chooser, candidates
+  queue: [], queueStatus: [], batchMode: false, dirHandle: null,
+  audioTrackRefs: [], enabledAudioTracks: null, // null = all tracks
+  lastCandidates: [], wakeLock: null,
 };
 
 /* ---------------- helpers ---------------- */
@@ -170,15 +179,95 @@ function setFile(file) {
   if (state.converting) { showError('A conversion is running — cancel it first.'); return; }
   clearError();
   resetAnalysis();
+  state.batchMode = false;
   state.file = file;
   els.pickedName.textContent = `${file.name} · ${fmtBytes(file.size)}`;
   analyze(file);
 }
 
+/* ---------------- batch queue ---------------- */
+function setFiles(files) {
+  const list = [...files].filter(Boolean);
+  if (!list.length) return;
+  if (state.converting) { showError('A conversion is running — cancel it first.'); return; }
+  if (list.length === 1) { setFile(list[0]); return; }
+  clearError();
+  resetAnalysis();
+  state.batchMode = true;
+  state.queue = list;
+  state.queueStatus = list.map(() => 'pending');
+  renderQueue();
+  els.pickedName.textContent = `${list.length} files queued`;
+  log(`[queue] ${list.length} files queued — settings apply to every file`);
+}
+function renderQueue() {
+  const strip = els.queueStrip;
+  if (!strip) return;
+  strip.hidden = !state.batchMode;
+  strip.innerHTML = state.queue.map((f, i) => {
+    const st = state.queueStatus[i] || 'pending';
+    const cls = st === 'done' ? 'done' : st === 'error' ? 'err' : st === 'active' ? 'active' : '';
+    const label = st === 'done' ? '✅ done' : st === 'error' ? '❌ failed' : st === 'active' ? '⏳ converting…' : '⏸ pending';
+    return `<div class="queue-item ${cls}"><span>${i + 1}. ${f.name}</span><span class="st muted">${fmtBytes(f.size)} · ${label}</span></div>`;
+  }).join('');
+}
+
+async function convertQueue() {
+  if (state.converting || !state.batchMode || !state.queue.length) return;
+  clearError();
+  state.queueStatus = state.queue.map(() => 'pending');
+  // One folder pick for the whole queue (Chrome/Edge); download mode just downloads each.
+  state.dirHandle = null;
+  if (state.outMode === 'disk' && typeof window.showDirectoryPicker === 'function') {
+    try {
+      state.dirHandle = await window.showDirectoryPicker({ mode: 'create' });
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      showError(`Folder picker unavailable (${err?.message || err}) — falling back to browser downloads.`);
+      $('outDownload').checked = true;
+    }
+  }
+  els.progressCard.hidden = false;
+  els.progressCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  let ok = 0, bad = 0;
+  for (let i = 0; i < state.queue.length; i++) {
+    const file = state.queue[i];
+    state.queueStatus[i] = 'active';
+    renderQueue();
+    log(`[queue ${i + 1}/${state.queue.length}] ${file.name}`);
+    try {
+      await convertOne(file, state.dirHandle);
+      state.queueStatus[i] = 'done'; ok++;
+    } catch (e) {
+      state.queueStatus[i] = 'error'; bad++;
+      log(`[queue] ✗ ${file.name}: ${e?.message || e}`);
+      console.warn(e);
+    }
+    renderQueue();
+    if (state.cancelRequested) { log('[queue] canceled — remaining files skipped'); break; }
+  }
+  els.progressStatus.textContent = 'Queue finished!';
+  els.progressPct.textContent = '100%';
+  els.progressBar.style.width = '100%';
+  els.convertBtn.disabled = false; els.cancelBtn.disabled = true;
+  state.converting = false; state.conversion = null;
+  releaseWakeLock();
+  els.doneBanner.innerHTML = `Queue finished — <strong>${ok} converted${bad ? `, ${bad} failed` : ''}</strong>.` +
+    (state.dirHandle ? ` Files were written into <strong>“${state.dirHandle.name}”</strong>.` : ' Each MP4 downloads separately.');
+  els.doneCard.hidden = false;
+  els.doneCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  log(`🌟 Queue done: ${ok} ok, ${bad} failed`);
+}
+
 els.browseBtn.addEventListener('click', () => els.fileInput.click());
 els.drop.addEventListener('click', () => els.fileInput.click());
 els.drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); els.fileInput.click(); } });
-els.fileInput.addEventListener('change', () => { setFile(els.fileInput.files[0]); els.fileInput.value = ''; });
+els.fileInput.addEventListener('change', () => {
+  const files = [...els.fileInput.files];
+  els.fileInput.value = '';
+  if (files.length > 1) setFiles(files);
+  else setFile(files[0]);
+});
 for (const ev of ['dragenter', 'dragover']) {
   els.drop.addEventListener(ev, (e) => { e.preventDefault(); els.drop.classList.add('dragover'); });
 }
@@ -186,8 +275,9 @@ for (const ev of ['dragleave', 'drop']) {
   els.drop.addEventListener(ev, (e) => { e.preventDefault(); els.drop.classList.remove('dragover'); });
 }
 els.drop.addEventListener('drop', (e) => {
-  const f = e.dataTransfer?.files?.[0];
-  if (f) setFile(f);
+  const files = [...(e.dataTransfer?.files || [])];
+  if (files.length > 1) setFiles(files);
+  else if (files[0]) setFile(files[0]);
 });
 window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', (e) => e.preventDefault());
@@ -196,13 +286,17 @@ window.addEventListener('drop', (e) => e.preventDefault());
 function resetAnalysis() {
   try { state.input?.dispose?.(); } catch { /* ignore */ }
   state.input = null; state.analysis = null; state.handle = null;
+  state.enabledAudioTracks = null; state.audioTrackRefs = [];
+  clearCandidateGrid();
   els.chosenPath.textContent = '';
   els.fileCard.hidden = true; els.progressCard.hidden = true; els.doneCard.hidden = true;
   els.convertBtn.disabled = true;
   els.logEl.innerHTML = '';
+  if (els.audioTracks) els.audioTracks.hidden = true;
+  if (!state.batchMode && els.queueStrip) els.queueStrip.hidden = true;
 }
 
-async function analyze(file) {
+async function analyze(file, opts = {}) {
   try {
     // Universal file-type triage: give an honest, specific message for the
     // containers a browser genuinely cannot read, instead of a generic failure.
@@ -215,6 +309,7 @@ async function analyze(file) {
       throw new Error(`This ${fileType.container || 'file'} can’t be read in a browser. Supported: MKV, WebM, MP4, MOV/M4V, M2TS/TS (AVCHD), OGG, AAC, MP3, FLAC, WAV. Some codecs (MPEG-2, VC-1, MPEG-4 ASP, DRM) can’t be decoded in-page at all.`);
     }
     state.input = input;
+    state.audioTrackRefs = await input.getAudioTracks().catch(() => []);
 
     const format = await input.getFormat().catch(() => null);
     const duration = await input.computeDuration().catch(() => null);
@@ -280,6 +375,7 @@ async function analyze(file) {
   } catch (err) {
     console.error(err);
     showError(err?.message || String(err));
+    if (opts?.throwErrors) throw err;
   }
 }
 
@@ -339,7 +435,16 @@ function renderAnalysis() {
   }
   updatePlan();
   updateEstimate();
+  renderAudioTracks();
   maybeAutoCover();
+  // Stutter guard: very high bitrate videos can stutter in the PS5 Media Gallery.
+  if (a.vinfo && a.duration) {
+    const vbps = estimateVideoBitrate(a.file.size, a.duration, a.ainfos);
+    if (stutterRisk(vbps, a.vinfo.dh, a.vinfo.fps) === 'high') {
+      const mbps = (vbps / 1e6).toFixed(0);
+      els.modeNote.innerHTML += `<br><span style="color:var(--warn,#fbbf24)">⚠️ Video bitrate ≈ <strong>${mbps} Mbps</strong> is very high — the PS5 Media Gallery can stutter or buffer on files like this. The 🪶 preset (or Compress) caps it for smooth playback.</span>`;
+    }
+  }
 }
 
 /* ================================================================
@@ -399,10 +504,15 @@ async function findCoverOnline() {
       if (DEBUG) log(`[cover] found via ${res.cover.source}: ${res.cover.label} (${fmtBytes(res.cover.data.length)})`);
     } else {
       if (DEBUG) log(`[cover] ${res.error}`);
+      // No poster found online — fall back to a real frame from the movie.
+      if (state.analysis?.vinfo) await grabFrameCover();
     }
+    // Show alternative posters when more than one candidate exists.
+    if (state.lastCandidates.length === 0) showCoverCandidates(state.parsedTitle);
     return res;
   } catch (e) {
     if (DEBUG) log(`[cover] lookup failed: ${e?.message || e}`);
+    if (state.analysis?.vinfo) await grabFrameCover();
     return { cover: null, candidates: [], error: String(e?.message || e) };
   } finally {
     state.coverBusy = false;
@@ -453,7 +563,21 @@ function wireCoverUI() {
   els.coverFindBtn.addEventListener('click', () => findCoverOnline());
   els.coverAttachBtn.addEventListener('click', () => els.coverInput.click());
   els.coverInput.addEventListener('change', () => { attachCoverFile(els.coverInput.files[0]); els.coverInput.value = ''; });
-  els.coverRemoveBtn.addEventListener('click', () => { state.coverImage = null; renderCover(); });
+  els.coverRemoveBtn.addEventListener('click', () => { state.coverImage = null; clearCandidateGrid(); renderCover(); });
+  // Editable title: fix a mis-parsed name, then re-search covers manually.
+  const titleSpan = els.coverTitle;
+  const titleInput = document.createElement('input');
+  titleInput.id = 'coverTitle';
+  titleInput.type = 'text';
+  titleInput.style.cssText = 'background:rgba(4,8,24,.8); border:1px solid var(--line); border-radius:8px; color:var(--text); font:inherit; padding:4px 8px; width:min(240px,60vw)';
+  titleInput.addEventListener('change', () => {
+    if (!state.parsedTitle) state.parsedTitle = { title: '', year: null, query: '', cleaned: '' };
+    state.parsedTitle.title = titleInput.value.trim();
+    state.parsedTitle.query = state.parsedTitle.year ? `${state.parsedTitle.title} ${state.parsedTitle.year}` : state.parsedTitle.title;
+    renderCover();
+  });
+  titleSpan.replaceWith(titleInput);
+  els.coverTitle = titleInput;
   // tiny auto-lookup toggle lives in the strip's info line
   const toggle = document.createElement('label');
   toggle.className = 'tiny muted';
@@ -485,13 +609,18 @@ const MODE_TEXT = {
   turbo: '<strong>🚀 Turbo remux:</strong> the MP4 is repacked from the original streams with <em>zero re-encoding of video</em>. AAC audio is copied; other audio (including AC-3/E-AC-3/Opus) is rebuilt as AAC-LC. This is the fastest option and can approach a minute on fast storage when little media needs transcoding, but converting a full-length audio track or moving several GB may take longer.',
   proof: '<strong>🛡️ PS5-proof:</strong> output uses Sony’s listed USB combination — H.264 High Profile video + AAC-LC audio in MP4. Compliant H.264 video is copied untouched; other video must be encoded frame-by-frame. A 2h25 movie cannot realistically be re-encoded in under a minute; AV1 sources also need browser AV1 decoding. Actual time depends on your Mac. HDR becomes SDR in this mode.',
   compress: '<strong>🗜️ Compress:</strong> video and audio are re-encoded to target size/quality. This takes real encode time, typically much longer than a remux; speed depends on the browser, codecs, and Mac hardware.',
+  audio: '<strong>🎵 Extract audio:</strong> the video track is dropped and every enabled audio track is rebuilt as AAC inside an audio-only MP4 (<code>.m4a</code>) — great for podcasts, soundtracks and demos. Channel layouts (5.1/7.1) are preserved where possible.',
 };
+
+const MODE_LABEL = { turbo: 'Turbo remux', proof: 'PS5-proof', compress: 'Compress', audio: 'Extract audio' };
 
 function setMode(mode) {
   state.mode = mode;
   for (const b of els.modeRow.querySelectorAll('.mode-btn')) b.classList.toggle('active', b.dataset.mode === mode);
   els.compressOpts.hidden = mode !== 'compress';
   els.modeNote.innerHTML = MODE_TEXT[mode];
+  // Rotation controls matter only when the video gets re-encoded.
+  if (els.adjRow) els.adjRow.hidden = !(state.analysis?.vinfo && mode !== 'turbo' && mode !== 'audio');
   if (mode === 'proof' && state.canAvc === false) {
     els.modeNote.innerHTML += '<br><span style="color:var(--err)">⚠️ This browser can’t encode H.264 with WebCodecs. Re-encode modes need a compatible browser and hardware encoder; Turbo can still copy compatible video.</span>';
   }
@@ -596,6 +725,7 @@ outModeFromUI();
 function suggestedName() {
   const base = state.file.name.replace(/\.[^.]+$/, '');
   const ext = (state.file.name.match(/\.([^.]+)$/) || [, ''])[1].toLowerCase();
+  if (state.mode === 'audio') return `${base}.m4a`;
   return ext === 'mp4' ? `${base}-converted.mp4` : `${base}.mp4`;
 }
 
@@ -767,6 +897,20 @@ function updateConvertEnabled() {
 /* ---------------- conversion ---------------- */
 const DEBUG = new URLSearchParams(location.search).has('debug');
 
+// Rotation/flip fixer — only meaningful when re-encoding (baked into pixels).
+function applyRotationTo(video) {
+  const val = els.optRotate?.value || 'auto';
+  if (val !== 'auto') video.rotation = Number(val);
+  if (els.optFlip?.checked) video.flip = true;
+}
+
+// Lossless trim (Conversion trim copies packets when it can).
+function buildTrimOptions() {
+  if (!state.analysis) return undefined;
+  const t = clampTrim(els.trimStart?.value, els.trimEnd?.value, state.analysis.duration);
+  return t ? { start: t.start, end: t.end } : undefined;
+}
+
 function buildTrackOptions() {
   const a = state.analysis;
   const mode = state.mode;
@@ -777,7 +921,11 @@ function buildTrackOptions() {
   // Uses audioPolicyFor() from engine-logic so the channel LAYOUT is kept RICH
   // (5.1 / 7.1 preserved) and the bitrate scales with channel count, instead of
   // silently downmixing everything to stereo.
-  const aacAudioPolicy = async (track) => {
+  const aacAudioPolicy = async (track, n) => {
+    // Track chooser: unchecked audio tracks are discarded. The engine hands us
+    // `n` as a 1-based audio track number (verified against the vendored
+    // build); our UI checkboxes are 0-based, so shift by one.
+    if (state.enabledAudioTracks && !state.enabledAudioTracks.has(n - 1)) return { discard: true };
     let codec = null, ch = 2;
     try { codec = await track.getCodec(); } catch { /* default */ }
     try { ch = await track.getNumberOfChannels(); } catch { /* default */ }
@@ -790,8 +938,8 @@ function buildTrackOptions() {
 
   // Audio-only source → produce a valid audio-only MP4 (plays in QuickTime /
   // Media Gallery). No video track is added.
-  if (!hasVideo) {
-    if (DEBUG) log('Audio-only source detected — producing an audio-only MP4 (no video track).');
+  if (!hasVideo || mode === 'audio') {
+    if (DEBUG) log(mode === 'audio' && hasVideo ? 'Audio-extract mode — video track discarded.' : 'Audio-only source detected — producing an audio-only MP4 (no video track).');
     return { audio: aacAudioPolicy };
   }
 
@@ -809,6 +957,7 @@ function buildTrackOptions() {
       const cap = cap4kHeight(a.vinfo); // keep 4K within PS5's 4096×2160 envelope
       if (cap) video.height = cap;
     }
+    applyRotationTo(video);
     return { video, audio: aacAudioPolicy };
   }
   // compress: always re-encode both
@@ -819,6 +968,7 @@ function buildTrackOptions() {
     quality: new MB.Quality({ bitrate: Math.round(c.vbr), bitrateMode: 'variable' }),
     hardwareAcceleration: state.hwEncode ? 'prefer-hardware' : 'no-preference',
   };
+  applyRotationTo(video);
   if (c.h) video.height = c.h;
   if (c.fps) video.frameRate = c.fps;
   const audio = {
@@ -830,7 +980,223 @@ function buildTrackOptions() {
   return { video, audio };
 }
 
-els.convertBtn.addEventListener('click', startConversion);
+els.convertBtn.addEventListener('click', () => {
+  if (state.batchMode && state.queue.length) { convertQueue(); return; }
+  startConversion();
+});
+
+/* ---------------- wake lock (screen stays on while converting) ---------------- */
+async function acquireWakeLock() {
+  try {
+    if ('wakeLock' in navigator && navigator.wakeLock?.request) {
+      state.wakeLock = await navigator.wakeLock.request('screen');
+      state.wakeLock.addEventListener('release', () => { state.wakeLock = null; });
+    }
+  } catch { /* wake lock is optional */ }
+}
+function releaseWakeLock() {
+  try { state.wakeLock?.release?.(); } catch { /* already gone */ }
+  state.wakeLock = null;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.converting && !state.wakeLock) acquireWakeLock();
+});
+
+/* ---------------- per-file conversion used by the batch queue ---------------- */
+async function convertOne(file, dirHandle) {
+  resetAnalysis();
+  els.progressCard.hidden = false;
+  state.file = file;
+  await analyze(file, { throwErrors: true });
+  if (!state.analysis) throw new Error('analysis failed');
+  els.progressCard.hidden = false;
+  state.autoCoverTried = true; // skip network lookups inside batch (keep it fast)
+  state.enabledAudioTracks = null;
+  renderAudioTracks();
+  renderCover();
+
+  const mode = state.mode;
+  const outName = batchOutputName(file.name, mode);
+
+  await ensureAudioFallbacks();
+  let writable = null;
+  if (dirHandle) {
+    const fh = await dirHandle.getFileHandle(outName, { create: true });
+    writable = await fh.createWritable();
+  } else if (state.outMode === 'disk' && hasSavePicker) {
+    state.handle = await window.showSaveFilePicker({
+      suggestedName: outName,
+      types: [{ description: mode === 'audio' ? 'M4A audio' : 'MP4 video', accept: { 'video/mp4': ['.mp4', '.m4a'] } }],
+    });
+    writable = await state.handle.createWritable();
+  }
+
+  const target = writable ? new MB.StreamTarget(writable, { chunked: true }) : new MB.BufferTarget();
+  const output = new MB.Output({ format: new MB.Mp4OutputFormat(), target });
+  const trackOpts = buildTrackOptions();
+  const initOpts = { input: state.input, output, showWarnings: false, tags: buildConversionTags() };
+  if (trackOpts.video) initOpts.video = trackOpts.video;
+  else if (mode === 'audio') initOpts.video = { discard: true };
+  if (trackOpts.audio) initOpts.audio = trackOpts.audio;
+  const trim = buildTrimOptions();
+  if (trim) initOpts.trim = trim;
+
+  const conversion = await MB.Conversion.init(initOpts);
+  if (!conversion.isValid) throw new Error('no compatible tracks for this output');
+  state.converting = true; state.cancelRequested = false;
+  state.bytesWritten = 0; state.maxProgress = 0; state.conversion = conversion;
+  els.cancelBtn.disabled = false; els.convertBtn.disabled = true;
+  await acquireWakeLock();
+
+  const t0 = performance.now();
+  conversion.onProgress = (p) => {
+    if (!p) return;
+    state.maxProgress = Math.max(state.maxProgress, p);
+    els.progressBar.style.width = (p * 100).toFixed(1) + '%';
+    els.progressPct.textContent = (p * 100).toFixed(1) + '%';
+  };
+  try {
+    await conversion.execute();
+    if (writable) {
+      // StreamTarget closed the writable on finalize; nothing else to do.
+    } else {
+      const outSize = target.buffer?.byteLength || 0;
+      const blobUrl = URL.createObjectURL(new Blob([target.buffer], { type: 'video/mp4' }));
+      triggerDownload(blobUrl, outName);
+      pushHistory(outName, outSize, performance.now() - t0, mode);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
+    }
+    if (writable) pushHistory(outName, file.size, performance.now() - t0, mode);
+  } finally {
+    state.converting = false; state.conversion = null;
+    els.cancelBtn.disabled = true; els.convertBtn.disabled = false;
+    releaseWakeLock();
+    try { state.input?.dispose?.(); } catch { /* */ }
+    state.input = null;
+    lastBytes = null;
+  }
+}
+
+/* ---------------- conversion history (local only) ---------------- */
+const HISTORY_KEY = 'nc_history';
+function pushHistory(name, size, ms, mode) {
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch { /* fresh */ }
+  list.unshift({ name, size, ms: Math.round(ms), mode, at: Date.now() });
+  list = list.slice(0, 10);
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(list)); } catch { /* private mode */ }
+  renderHistory();
+}
+function renderHistory() {
+  if (!els.historyList) return;
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch { /* fresh */ }
+  if (!list.length) { els.historyList.innerHTML = '<p class="tiny muted">Nothing yet.</p>'; return; }
+  els.historyList.innerHTML = list.map((h) => {
+    const d = new Date(h.at).toLocaleString();
+    return `<div class="queue-item"><span>${h.name}</span><span class="st muted">${fmtBytes(h.size)} · ${MODE_LABEL[h.mode] || h.mode} · ${d}</span></div>`;
+  }).join('');
+}
+
+/* ---------------- preset chips ---------------- */
+function renderPresets() {
+  if (!els.presetRow) return;
+  els.presetRow.innerHTML = PRESETS.map((p) => `<button class="chip" data-preset="${p.id}">${p.label}</button>`).join('');
+  for (const btn of els.presetRow.querySelectorAll('.chip')) {
+    btn.addEventListener('click', () => {
+      const preset = PRESETS.find((p) => p.id === btn.dataset.preset);
+      if (!preset) return;
+      applyPreset(preset);
+      for (const c of els.presetRow.querySelectorAll('.chip')) c.classList.toggle('active', c === btn);
+    });
+  }
+}
+function applyPreset(preset) {
+  const s = preset.settings;
+  setMode(s.mode);
+  if (els.optRes) els.optRes.value = String(s.res);
+  if (els.optQuality) els.optQuality.value = s.quality;
+  if (els.optCodec) els.optCodec.value = s.codec;
+  if (els.optFps) els.optFps.value = String(s.fps);
+  updatePlan(); updateEstimate();
+}
+
+/* ---------------- audio track chooser ---------------- */
+function renderAudioTracks() {
+  const wrap = els.audioTracks;
+  if (!wrap) return;
+  const ainfos = state.analysis?.ainfos || [];
+  if (!ainfos.length) { wrap.hidden = true; wrap.innerHTML = ''; return; }
+  if (ainfos.length === 1) { wrap.hidden = true; wrap.innerHTML = ''; return; }
+  wrap.hidden = false;
+  wrap.innerHTML = `<span class="tiny muted" style="width:100%">Audio tracks — uncheck the ones you don't need (saves encode time):</span>` +
+    ainfos.map((au, i) => {
+      const on = !state.enabledAudioTracks || state.enabledAudioTracks.has(i);
+      const desc = `${codecLabel(au.codec)}${au.channels ? ` · ${au.channels} ch` : ''}${au.lang && au.lang !== 'und' ? ` · ${au.lang}` : ''}${au.name ? ` · “${au.name}”` : ''}`;
+      return `<label><input type="checkbox" data-audio-idx="${i}" ${on ? 'checked' : ''}> Audio ${i + 1} — ${desc}</label>`;
+    }).join('');
+  for (const box of wrap.querySelectorAll('input[data-audio-idx]')) {
+    box.addEventListener('change', () => {
+      const idx = Number(box.dataset.audioIdx);
+      if (!state.enabledAudioTracks) state.enabledAudioTracks = new Set(ainfos.map((_, i) => i));
+      if (box.checked) state.enabledAudioTracks.add(idx); else state.enabledAudioTracks.delete(idx);
+      if (state.enabledAudioTracks.size === ainfos.length) state.enabledAudioTracks = null;
+      updateEstimate();
+    });
+  }
+}
+
+/* ---------------- poster candidates grid ---------------- */
+function clearCandidateGrid() {
+  state.lastCandidates = [];
+  if (els.candGrid) { els.candGrid.hidden = true; els.candGrid.innerHTML = ''; }
+}
+async function showCoverCandidates(parsed) {
+  clearCandidateGrid();
+  const isAudio = !state.analysis?.vinfo;
+  const candidates = await listCoverCandidates(parsed, { fetchImpl: fetch.bind(globalThis), max: 6, isAudio });
+  state.lastCandidates = candidates;
+  if (!candidates.length || !els.candGrid) return;
+  els.candGrid.hidden = false;
+  els.candGrid.innerHTML = candidates.map((c, i) => `<button data-cand="${i}" title="${c.label}"><img alt="${c.label}"><span>${c.source}: ${c.label}</span></button>`).join('');
+  for (const btn of els.candGrid.querySelectorAll('button[data-cand]')) {
+    const cand = candidates[Number(btn.dataset.cand)];
+    const img = btn.querySelector('img');
+    fetchCandidateImage(cand, { fetchImpl: fetch.bind(globalThis) }).then((imgData) => {
+      if (!imgData) { btn.remove(); return; }
+      cand.image = imgData;
+      img.src = URL.createObjectURL(new Blob([imgData.data], { type: imgData.mimeType }));
+      btn.addEventListener('click', () => {
+        state.coverImage = { data: imgData.data, mimeType: imgData.mimeType, source: imgData.source, label: imgData.label };
+        renderCover();
+        log(`[cover] picked candidate from ${imgData.source}: ${imgData.label}`);
+      });
+    });
+  }
+}
+
+/* ---------------- frame-grab cover fallback ---------------- */
+async function grabFrameCover() {
+  if (!state.analysis?.vinfo || !state.input) return null;
+  try {
+    const vtrack = (await state.input.getVideoTracks())[0];
+    if (!vtrack || typeof MB.CanvasSink !== 'function') return null;
+    const at = Math.max(0.5, (state.analysis.duration || 10) * 0.1);
+    const sink = new MB.CanvasSink(vtrack, { width: 640 });
+    const wrapped = await sink.getCanvas(at);
+    if (!wrapped?.canvas) return null;
+    const blob = await new Promise((res) => wrapped.canvas.toBlob(res, 'image/jpeg', 0.9));
+    if (!blob) return null;
+    const data = new Uint8Array(await blob.arrayBuffer());
+    state.coverImage = { data, mimeType: 'image/jpeg', source: 'frame', label: `Frame @ ${at.toFixed(1)}s` };
+    renderCover();
+    if (DEBUG) log(`[cover] used a grabbed video frame as cover (${fmtBytes(data.length)})`);
+    return state.coverImage;
+  } catch (e) {
+    if (DEBUG) log(`[cover] frame grab failed: ${e?.message || e}`);
+    return null;
+  }
+}
 
 async function startConversion() {
   if (state.converting || !state.analysis) return;
@@ -906,7 +1272,7 @@ async function startConversion() {
   els.convertBtn.disabled = true; els.cancelBtn.disabled = false;
   els.progressCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-  const modeLabel = { turbo: 'Turbo remux', proof: 'PS5-proof', compress: 'Compress' }[state.mode];
+  const modeLabel = MODE_LABEL[state.mode] || state.mode;
   const destinationLabel = toDisk ? ' · streaming to chosen file' : opfsOutput ? ' · streaming to temporary storage' : ' · in-memory download';
   els.statMode.textContent = modeLabel + destinationLabel;
   log(`Loaded “${state.file.name}” (${fmtBytes(state.file.size)}) — mode: ${modeLabel}`);
@@ -917,7 +1283,10 @@ async function startConversion() {
     await ensureAudioFallbacks();
     const initOpts = { input: state.input, output, showWarnings: false, tags: buildConversionTags() };
     if (trackOpts.video) initOpts.video = trackOpts.video;
+    else if (state.mode === 'audio') initOpts.video = { discard: true }; // audio-extract: drop video
     if (trackOpts.audio) initOpts.audio = trackOpts.audio;
+    const trim = buildTrimOptions();
+    if (trim) initOpts.trim = trim;
     const conversion = await MB.Conversion.init(initOpts);
     state.conversion = conversion;
 
@@ -1083,6 +1452,7 @@ function finish(elapsed, outSize, toDisk, modeLabel) {
     <div class="est"><div class="k">Avg speed</div><div class="v">${fmtBytes(avg)}/s</div></div>
     <div class="est"><div class="k">Mode</div><div class="v">${modeLabel}</div></div>
     <div class="est"><div class="k">Source</div><div class="v">${fmtBytes(state.file.size)}</div></div>`;
+  if (els.fat32Note) els.fat32Note.hidden = !(outSize > 4 * 1024 ** 3);
   els.dlAgainBtn.hidden = toDisk;
   if (!toDisk) { els.dlAgainBtn.href = state.blobUrl; els.dlAgainBtn.download = state.blobName; }
   els.doneCard.hidden = false;
@@ -1199,7 +1569,15 @@ renderSupport().then(() => {
   if (state.analysis) updatePlan();
 });
 wireCoverUI();
+renderPresets();
+renderHistory();
 initStarfield();
+
+/* ---------------- PWA: installable + fully offline ---------------- */
+// Skipped in ?debug mode so the test agents always exercise fresh code.
+if (!DEBUG && 'serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('./sw.js').catch(() => { /* offline install is optional */ });
+}
 
 /* ================================================================
    Test / debug API  (window.__nebula)
@@ -1226,7 +1604,10 @@ async function runConversionToBuffer(file, { mode = 'turbo' } = {}) {
   const trackOpts = buildTrackOptions();
   const initOpts = { input: state.input, output, showWarnings: false, tags: buildConversionTags() };
   if (trackOpts.video) initOpts.video = trackOpts.video;
+  else if (state.mode === 'audio') initOpts.video = { discard: true };
   if (trackOpts.audio) initOpts.audio = trackOpts.audio;
+  const trimT = buildTrimOptions();
+  if (trimT) initOpts.trim = trimT;
 
   const conversion = await MB.Conversion.init(initOpts);
   for (const d of conversion.discardedTracks || []) {
@@ -1336,6 +1717,20 @@ Object.assign(__nebula, {
     state.input = null;
     lastBytes = null;
   },
+  // v2.1 feature hooks for the E2E agents
+  setEnabledAudioTracks: (idxs) => { state.enabledAudioTracks = idxs ? new Set(idxs) : null; },
+  getEnabledAudioTracks: () => (state.enabledAudioTracks ? [...state.enabledAudioTracks].sort() : null),
+  grabFrameCover,
+  showCoverCandidates: () => showCoverCandidates(state.parsedTitle),
+  getCandidateCount: () => state.lastCandidates.length,
+  getHistory: () => { try { return JSON.parse(localStorage.getItem('nc_history') || '[]'); } catch { return []; } },
+  applyPresetById: (id) => { const p = PRESETS.find((x) => x.id === id); if (p) applyPreset(p); return state.mode; },
+  setTrim: (s, e) => { els.trimStart.value = s ?? ''; els.trimEnd.value = e ?? ''; },
+  setAudioMode: () => setMode('audio'),
+  isBatch: () => state.batchMode,
+  getQueue: () => state.queue.map((f) => f.name),
+  __inputForDebug: () => state.input,
+  __MB: () => MB,
   // Cover-art test hooks
   getCover: () => state.coverImage ? { mimeType: state.coverImage.mimeType, source: state.coverImage.source, label: state.coverImage.label, bytes: state.coverImage.data.length } : null,
   getParsedTitle: () => state.parsedTitle,

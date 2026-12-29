@@ -151,3 +151,56 @@ export async function findCover(parsed, { fetchImpl = globalThis.fetch, isAudio 
 
   return { cover: null, candidates, error: 'no cover found (offline or no match) — you can attach one manually' };
 }
+
+/* ================================================================
+   Candidate poster API — powers the poster-picker grid.
+   ================================================================ */
+
+/**
+ * Lists candidate poster URLs (no image download) from iTunes + Wikipedia.
+ * Never throws; returns [] when both sources fail.
+ * @returns {Promise<{url: string, label: string, source: string, year: number|null}[]>}
+ */
+export async function listCoverCandidates(parsed, { fetchImpl = globalThis.fetch, max = 6, isAudio = false } = {}) {
+  const out = [];
+  if (!parsed?.query && !parsed?.title) return out;
+  const query = parsed.query || parsed.title;
+  try {
+    const entity = isAudio ? 'album' : 'movie';
+    const res = await timeoutFetch(itunesSearchUrl(query, entity), fetchImpl);
+    for (const c of parseItunesResponse(await JSONish(res))) {
+      out.push({ url: c.url, label: c.name || query, source: 'itunes', year: c.year });
+      if (out.length >= max) return out;
+    }
+  } catch { /* wikipedia next */ }
+  try {
+    const res = await timeoutFetch(wikiSearchUrl(query), fetchImpl);
+    for (const title of parseWikiSearchResponse(await JSONish(res)).slice(0, 3)) {
+      out.push({ url: wikiSummaryUrl(title), label: title, source: 'wikipedia', year: null, indirect: true });
+      if (out.length >= max) return out;
+    }
+  } catch { /* both failed */ }
+  return out;
+}
+
+/**
+ * Resolves one candidate to actual image bytes. For `indirect` (Wikipedia
+ * search-result) candidates it fetches the summary JSON first and uses its
+ * poster image. Returns { data, mimeType, label, source } | null.
+ */
+export async function fetchCandidateImage(candidate, { fetchImpl = globalThis.fetch } = {}) {
+  if (!candidate?.url) return null;
+  try {
+    let url = candidate.url, label = candidate.label;
+    if (candidate.indirect) {
+      const sum = parseWikiSummary(await JSONish(await timeoutFetch(url, fetchImpl)));
+      if (!sum) return null;
+      url = sum.url;
+    }
+    const imgRes = await timeoutFetch(url, fetchImpl);
+    const buf = new Uint8Array(await imgRes.arrayBuffer());
+    const mime = detectImageMime(buf);
+    if (!mime) return null;
+    return { data: buf, mimeType: mime, label, source: candidate.source || 'manual', url };
+  } catch { return null; }
+}

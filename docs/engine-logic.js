@@ -263,3 +263,61 @@ export function parseMovieTitle(filename) {
   const query = year ? `${title} ${year}` : title;
   return { title, year, query, cleaned: name };
 }
+
+/* ================================================================
+   v2.1 feature helpers: trim, stutter guard, presets, batch naming
+   ================================================================ */
+
+/** Rough video bitrate estimate in bits/s (total minus audio tracks). */
+export function estimateVideoBitrate(fileSize, duration, ainfos = []) {
+  if (!fileSize || !duration || duration <= 0) return null;
+  const totalBps = (fileSize * 8) / duration;
+  const audioBps = ainfos.reduce((sum, a) => sum + (estimateAudioBitrate(a) || 0), 0);
+  return Math.max(0, totalBps - audioBps);
+}
+
+function estimateAudioBitrate(a) {
+  const ch = a?.channels || 2;
+  const per = { aac: 64_000, ac3: 96_000, eac3: 96_000, dts: 128_000, truehd: 128_000, opus: 48_000, flac: 120_000, pcm_s16le: 768_000 };
+  return (per[a?.codec] ?? 96_000) * Math.max(1, ch / 2);
+}
+
+/**
+ * PS5 Media Gallery can stutter on very-high-bitrate files.
+ * Returns 'ok' | 'high' (suggest Compress) given an estimated video bitrate.
+ */
+export function stutterRisk(videoBps, displayHeight, fps = 30) {
+  if (!videoBps) return 'ok';
+  const caps = displayHeight > 1440 ? 110e6 : displayHeight > 720 ? 40e6 : 25e6;
+  const fpsFactor = fps > 45 ? 1.4 : 1;
+  return videoBps > caps * fpsFactor ? 'high' : 'ok';
+}
+
+/** Normalizes trim inputs to a valid {start,end} or null (whole file). */
+export function clampTrim(startS, endS, duration) {
+  let s = Number.parseFloat(startS), e = Number.parseFloat(endS);
+  const hasS = Number.isFinite(s) && s > 0, hasE = Number.isFinite(e) && e > 0;
+  if (!hasS && !hasE) return null;
+  const dur = Number.isFinite(duration) && duration > 0 ? duration : Infinity;
+  if (hasS && s >= dur) return null; // start beyond the end of the file
+  if (hasS && !hasE) return { start: Math.max(0, Math.min(s, dur - 0.1)), end: undefined };
+  if (!hasS && hasE) return { start: undefined, end: Math.min(e, dur) };
+  if (s >= e) return null;
+  return { start: Math.max(0, s), end: Math.min(e, dur) };
+}
+
+/** One-tap presets shown as chips above the mode row. */
+export const PRESETS = [
+  { id: 'ps5-1080', label: '🎯 PS5 1080p', settings: { mode: 'proof', res: 1080, quality: 'high', codec: 'avc', fps: 0 } },
+  { id: 'ps5-4k', label: '📺 PS5 4K', settings: { mode: 'proof', res: 0, quality: 'very-high', codec: 'avc', fps: 0 } },
+  { id: 'turbo', label: '⚡ Turbo lossless', settings: { mode: 'turbo', res: 0, quality: 'high', codec: 'avc', fps: 0 } },
+  { id: 'tiny', label: '🪶 Smallest file', settings: { mode: 'compress', res: 720, quality: 'tiny', codec: 'avc', fps: 0 } },
+];
+
+/** Output filename for a converted source (respects audio-only outputs).
+    Strips exactly ONE extension so "Movie.2020.mkv" keeps its year. */
+export function batchOutputName(sourceName, mode) {
+  const base = (sourceName || 'output').replace(/\.[a-z0-9]{1,5}$/i, '');
+  const ext = mode === 'audio' ? '.m4a' : '.mp4';
+  return base + ext;
+}

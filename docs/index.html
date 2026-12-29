@@ -154,7 +154,34 @@ ol.ps5-steps code{color:#bfe9ff}
 #dropHint code{color:#bfe9ff}
 .step .kbd{display:inline-block; line-height:1.4}
 @media (max-width:860px){.comp-grid{grid-template-columns:1fr}}
+.preset-row{display:flex; gap:8px; flex-wrap:wrap; margin-top:14px}
+.chip{padding:8px 14px; border-radius:999px; border:1px solid var(--line); background:rgba(8,14,36,.7); color:var(--text); font-size:.88rem; cursor:pointer; transition:border-color .15s, background .15s}
+.chip:hover{border-color:rgba(110,231,255,.6)}
+.chip.active{border-color:var(--accent); background:rgba(110,231,255,.12); box-shadow:0 0 0 1px rgba(110,231,255,.35)}
+.trim-row{display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap; margin-top:14px; padding:12px 14px; border-radius:14px; border:1px dashed var(--line); background:rgba(5,9,26,.5)}
+.trim-row label{display:block; font-weight:700; font-size:.85rem; margin-bottom:6px; color:var(--muted)}
+.trim-row input{width:110px; padding:9px 11px; border-radius:10px; border:1px solid var(--line); background:rgba(4,8,24,.8); color:var(--text); font-size:.92rem}
+.adj-row{display:flex; gap:14px; align-items:flex-end; flex-wrap:wrap; margin-top:12px; padding:12px 14px; border-radius:14px; border:1px dashed var(--line); background:rgba(5,9,26,.5)}
+.adj-row .tiny{width:100%; margin-top:2px}
+.queue-strip{margin-top:14px; display:flex; flex-direction:column; gap:6px}
+.queue-item{display:flex; justify-content:space-between; gap:10px; align-items:center; padding:9px 13px; border-radius:12px; border:1px solid var(--line); background:rgba(6,10,30,.6); font-size:.9rem}
+.queue-item .st{font-size:.8rem; white-space:nowrap}
+.queue-item.done{border-color:rgba(52,211,153,.45)}
+.queue-item.err{border-color:rgba(255,122,144,.5)}
+.queue-item.active{border-color:rgba(110,231,255,.6)}
+.audio-tracks{margin-top:12px; display:flex; flex-direction:column; gap:6px}
+.audio-tracks label{display:flex; gap:9px; align-items:center; font-size:.9rem; padding:7px 11px; border-radius:10px; border:1px solid var(--line); background:rgba(6,10,30,.5); cursor:pointer}
+.audio-tracks input{accent-color:#67e8f9}
+.cand-grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(86px,1fr)); gap:8px; margin-top:10px; width:100%}
+.cand-grid button{padding:0; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:rgba(4,8,24,.9); cursor:pointer; position:relative}
+.cand-grid button img{width:100%; height:110px; object-fit:cover; display:block}
+.cand-grid button span{position:absolute; bottom:0; left:0; right:0; font-size:.62rem; padding:3px 5px; background:rgba(2,5,16,.85); color:#cfe6ff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.cand-grid button:hover{border-color:var(--accent)}
 </style>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0b1230">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-512.png">
 </head>
 <body>
 <canvas id="stars" aria-hidden="true"></canvas>
@@ -203,10 +230,12 @@ ol.ps5-steps code{color:#bfe9ff}
         <span class="tiny muted">Unsupported containers (AVI, WMV, FLV, VOB) are detected and reported — see the FAQ.</span></div>
     </div>
     <div class="btn-row">
-      <button class="btn" id="browseBtn">Browse for a video…</button>
+      <button class="btn" id="browseBtn">Browse for videos…</button>
+      <a class="btn small" id="offlineHdrBtn" href="downloads/NebulaConvert-mac.zip" download style="text-decoration:none" title="macOS one-click launcher (ZIP) — unzip, then double-click NebulaConvert.command">⬇️ Run offline — macOS one-click launcher</a>
       <span class="tiny muted" id="pickedName"></span>
     </div>
-    <input type="file" id="fileInput" accept=".mkv,.mp4,.mov,.m4v,.m2ts,.mts,.ts,.webm,.ogv,.ogg,.mp3,.flac,.wav,.aac,.m4a,video/*,audio/*" hidden>
+    <input type="file" id="fileInput" accept=".mkv,.mp4,.mov,.m4v,.m2ts,.mts,.ts,.webm,.ogv,.ogg,.mp3,.flac,.wav,.aac,.m4a,video/*,audio/*" multiple hidden>
+    <div class="queue-strip" id="queueStrip" hidden></div>
     <div class="warn-note tiny" style="margin-top:16px">
       <strong>Only convert videos you have the right to use.</strong> Conversion happens entirely on your machine —
       there is no server, no queue and nothing to upload. That also means speed is limited by your disk and CPU/GPU, not by anyone’s internet.
@@ -235,15 +264,39 @@ ol.ps5-steps code{color:#bfe9ff}
       </div>
     </div>
     <input type="file" id="coverInput" accept="image/png,image/jpeg,image/webp,image/*" hidden>
+    <div class="cand-grid" id="candGrid" hidden></div>
+
+    <div class="audio-tracks" id="audioTracks" hidden></div>
 
     <h3>Conversion mode</h3>
-    <div class="mode-row" id="modeRow">
+    <div class="preset-row" id="presetRow" aria-label="Quick presets"></div>
+    <div class="mode-row" id="modeRow" style="margin-top:12px">
       <button class="mode-btn" data-mode="turbo"><b>🚀 Turbo remux <span class="tiny">(recommended)</span></b><span>Repacks the file with <strong>zero video quality loss</strong>. Video is copied bit-for-bit; incompatible audio (including AC-3/E-AC-3/Opus, DTS, TrueHD, FLAC…) is rebuilt as AAC-LC using local WASM fallbacks. Video-only remuxes are storage-limited; converting a full-length 5.1 audio track adds minutes, and moving 20&nbsp;GB may take several minutes.</span></button>
       <button class="mode-btn" data-mode="proof"><b>🛡️ PS5-proof</b><span>Guarantees Sony’s official combo — <strong>H.264 High Profile + AAC-LC</strong>. Already-compatible video is still copied untouched; anything else is re-encoded (hardware-accelerated).</span></button>
       <button class="mode-btn" data-mode="compress"><b>🗜️ Compress smaller</b><span>Re-encodes video and audio to hit a <strong>target size</strong>. Pick a resolution cap and quality — the estimate updates live.</span></button>
+      <button class="mode-btn" data-mode="audio"><b>🎵 Extract audio</b><span>Keeps only the sound: rebuilds every enabled audio track as AAC inside an audio-only MP4 (.m4a) — podcasts, soundtracks, demos. Video is dropped entirely.</span></button>
     </div>
 
     <div class="mode-note" id="modeNote"></div>
+
+    <div class="trim-row" id="trimRow">
+      <div><label for="trimStart">✂️ Trim start (s)</label><input id="trimStart" type="number" min="0" step="0.1" placeholder="0"></div>
+      <div><label for="trimEnd">Trim end (s)</label><input id="trimEnd" type="number" min="0" step="0.1" placeholder="end"></div>
+      <span class="tiny muted" style="align-self:center">Optional &amp; lossless where possible — leave empty to keep everything. Trimming a copy-mode video snaps to the nearest keyframe.</span>
+    </div>
+
+    <div class="adj-row" id="adjRow" hidden>
+      <div><label for="optRotate">Rotate / fix orientation</label>
+        <select id="optRotate">
+          <option value="auto" selected>Auto (as recorded)</option>
+          <option value="0">Force 0° — upright</option>
+          <option value="90">Rotate 90°</option>
+          <option value="180">Rotate 180°</option>
+          <option value="270">Rotate 270°</option>
+        </select></div>
+      <label style="display:flex; gap:8px; align-items:center; font-size:.9rem; cursor:pointer"><input type="checkbox" id="optFlip"> Mirror horizontally</label>
+      <span class="tiny muted">Applies when re-encoding (PS5-proof / Compress) — baked into the picture so every player shows it correctly. Turbo keeps the original rotation flag.</span>
+    </div>
 
     <div id="compressOpts" hidden>
       <div class="comp-grid">
@@ -328,6 +381,9 @@ ol.ps5-steps code{color:#bfe9ff}
     <h2>🌟 Finished — ready for your PS5 &amp; Mac</h2>
     <p class="done-banner" id="doneBanner"></p>
     <div class="estimates" id="doneStats"></div>
+    <div class="warn-note tiny" id="fat32Note" hidden style="margin-top:12px">💾 This file is over 4&nbsp;GB — it will <strong>not fit on a FAT32</strong> drive. Format the USB stick as <strong>exFAT</strong> (PS5 supports it, no practical size limit).</div>
+    <div class="warn-note tiny" style="margin-top:12px">📁 PS5 tip: copy the MP4 <strong>into a folder</strong> (e.g. <code>VIDEO</code>) on the drive — Media Gallery hides files sitting loose on the root. USB 3.0 drives avoid stutter on 4K.</div>
+    <details class="faq" style="margin-top:12px"><summary>🕘 Recent conversions (kept only on this device)</summary><div class="faq-body" id="historyList"><p class="tiny muted">Nothing yet.</p></div></details>
     <div class="btn-row" id="doneBtns">
       <a class="btn primary" id="dlAgainBtn" hidden>⬇ Download again</a>
       <button class="btn" id="convertAnotherBtn">Convert another video</button>
@@ -390,20 +446,23 @@ ol.ps5-steps code{color:#bfe9ff}
   <footer>
     <div>🎬 <strong>NebulaConvert</strong> — sibling of <a href="https://lucas1279.github.io/nebula-iso2god/">Nebula ISO2GOD</a>, same nebula, different mission.</div>
     <div class="btn-row" style="margin-top:10px; flex-wrap:wrap; gap:10px" id="offlineRow">
-      <a class="btn small" href="downloads/NebulaConvert.command" download title="Self-extracting macOS launcher — double-click to run offline">
-        ⬇️ Offline launcher · macOS <span class="tiny">(.command — double-click &amp; run)</span></a>
-      <a class="btn small" href="downloads/nebulaconvert-offline.zip" download title="Launcher + plain site folder for Linux/WSL">
-        ⬇️ Offline bundle <span class="tiny">(.zip — macOS/Linux/WSL)</span></a>
+      <a class="btn small" href="downloads/NebulaConvert-mac.zip" download title="macOS one-click launcher (ZIP) — unzip, then double-click NebulaConvert.command">
+        ⬇️ Offline launcher · macOS <span class="tiny">(.zip — unzip, then double-click)</span></a>
+      <a class="btn small" href="downloads/NebulaConvert.command" download title="Raw launcher file — browsers strip its executable bit, so run `chmod +x NebulaConvert.command` in Terminal first">
+        ⬇️ Raw .command <span class="tiny">(needs chmod +x)</span></a>
+      <a class="btn small" href="downloads/nebulaconvert-offline.zip" download title="Plain site folder for Linux/WSL">
+        ⬇️ Offline bundle <span class="tiny">(.zip — Linux/WSL)</span></a>
       <a class="btn small" href="https://github.com/lucas1279/Nebula-convert" target="_blank" rel="noopener">⭐ Full GitHub build</a>
     </div>
     <div class="tiny" id="offlineOk" style="display:none; margin-top:8px; color:#34d399">✅ Running offline from your machine — this copy needs no internet.</div>
-    <div class="tiny muted" style="margin-top:8px">The offline launcher embeds this entire website in one file — download it once and the converter runs from your machine with no internet. Downloads are scripts: if macOS asks, right-click → Open on first run.</div>
+    <div class="tiny muted" style="margin-top:8px">The offline launcher embeds this entire website in one file — download it once and the converter runs from your machine with no internet. <strong>Use the .zip button:</strong> browsers strip the executable bit from a bare <code>.command</code> download (macOS then says “could not be executed…”), but the ZIP preserves it — unzip, double-click, done. If Gatekeeper still asks on first run, right-click → Open once. The raw <code>.command</code> link also works if you first run <code>chmod +x NebulaConvert.command</code> in Terminal.</div>
     <script>
       (function () {
         try {
           var h = location.hostname;
           if (location.protocol === 'file:' || h === '127.0.0.1' || h === 'localhost' || h === '') {
             var row = document.getElementById('offlineRow'); if (row) row.style.display = 'none';
+            var hdr = document.getElementById('offlineHdrBtn'); if (hdr) hdr.style.display = 'none';
             var ok = document.getElementById('offlineOk'); if (ok) ok.style.display = '';
           }
         } catch (e) { /* ignore */ }
@@ -413,6 +472,6 @@ ol.ps5-steps code{color:#bfe9ff}
   </footer>
 </div>
 
-<script type="module" src="./app.js?v=v2-20261228b"></script>
+<script type="module" src="./app.js?v=v2-20261228f"></script>
 </body>
 </html>

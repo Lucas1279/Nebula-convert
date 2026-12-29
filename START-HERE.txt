@@ -21,8 +21,11 @@ STEP 4 — turn on the website (one time):
 
 DONE — after ~1 minute your converter is live at
        https://lucas1279.github.io/Nebula-convert/
-       and the offline launcher downloads from
-       https://lucas1279.github.io/Nebula-convert/downloads/NebulaConvert.command
+       and the offline macOS launcher (ZIP) downloads from
+       https://lucas1279.github.io/Nebula-convert/downloads/NebulaConvert-mac.zip
+       (unzip it, then double-click NebulaConvert.command inside —
+        the ZIP preserves the executable bit that browsers strip from a
+        bare .command download, which macOS would otherwise refuse to run)
 
 WHY "docs"?  GitHub Pages can only serve from the repo root or a "/docs"
 folder on a branch. Your website files therefore live in docs/ — that is the

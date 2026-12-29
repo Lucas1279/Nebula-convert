@@ -4,6 +4,7 @@
 import {
   avcCompliance, hevcLevel, inferPs5VideoStatus, audioPolicyFor, cap4kHeight,
   classifyFile, isAudioContainer, compressPlan, planFor, codecLabel, parseMovieTitle,
+  estimateVideoBitrate, stutterRisk, clampTrim, PRESETS, batchOutputName,
   PS5_MAX_WIDTH, PS5_MAX_HEIGHT,
 } from '../../docs/engine-logic.js';
 
@@ -101,6 +102,40 @@ check('parse: audio album folder style', t('Kind.of.Blue..Miles.Davis.flac').tit
 check('parse: junk-free double ext', t('My.Home.Movie.final.cut.mkv').title === 'My Home Movie final cut');
 check('parse: empty/null safe', t('').title === '' && t(null).title === '');
 check('parse: TV episode marker', t('Show.S02E05.720p.WEB.x265.mkv').title === 'Show');
+
+// --- trim / stutter / presets / batch naming (v2.1) ---
+check('clampTrim: both empty → null', clampTrim('', '', 100) === null);
+check('clampTrim: start only', (() => { const t = clampTrim('2', '', 100); return t.start === 2 && t.end === undefined; })());
+check('clampTrim: end only', (() => { const t = clampTrim('', '50', 100); return t.end === 50 && t.start === undefined; })());
+check('clampTrim: start>end → null', clampTrim('30', '10', 100) === null);
+check('clampTrim: start≥duration → null', clampTrim('120', '', 100) === null);
+check('clampTrim: clamps to duration', clampTrim('5', '999', 100).end === 100);
+check('clampTrim: garbage input → null', clampTrim('abc', 'xyz', 100) === null);
+
+check('stutterRisk: normal bitrate ok', stutterRisk(10e6, 1080, 30) === 'ok');
+check('stutterRisk: 50Mbps 1080p → high', stutterRisk(50e6, 1080, 30) === 'high');
+check('stutterRisk: 30Mbps 1080p ok', stutterRisk(30e6, 1080, 30) === 'ok');
+check('stutterRisk: 4K 100Mbps ok', stutterRisk(100e6, 2160, 24) === 'ok');
+check('stutterRisk: 4K 140Mbps → high', stutterRisk(140e6, 2160, 24) === 'high');
+check('stutterRisk: 60fps relaxes cap', stutterRisk(45e6, 1080, 60) === 'ok');
+check('stutterRisk: null bitrate ok', stutterRisk(null, 1080) === 'ok');
+
+const vbps = estimateVideoBitrate(1e9, 500, [{ codec: 'aac', channels: 2 }]);
+check('estimateVideoBitrate: sane ~16Mbps for 1GB/500s', vbps > 14e6 && vbps < 18e6, vbps);
+check('estimateVideoBitrate: nulls → null', estimateVideoBitrate(0, 0, []) === null);
+check('estimateVideoBitrate: audio share subtracted', (() => {
+  const stereo = estimateVideoBitrate(1e9, 500, [{ codec: 'aac', channels: 2 }]);
+  const surround = estimateVideoBitrate(1e9, 500, [{ codec: 'eac3', channels: 6 }]);
+  return surround < stereo;
+})());
+
+check('presets: 4 chips with modes', PRESETS.length === 4 && PRESETS.every((p) => ['turbo', 'proof', 'compress'].includes(p.settings.mode)));
+check('presets: ps5-1080 caps 1080', PRESETS.find((p) => p.id === 'ps5-1080').settings.res === 1080);
+check('presets: smallest is 720 compress', PRESETS.find((p) => p.id === 'tiny').settings.mode === 'compress');
+
+check('batchOutputName: mp4', batchOutputName('Movie.2020.mkv', 'turbo') === 'Movie.2020.mp4');
+check('batchOutputName: m4a for audio mode', batchOutputName('Song.flac', 'audio') === 'Song.m4a');
+check('batchOutputName: keeps dotted name', batchOutputName('My.Video.final.mp4', 'turbo') === 'My.Video.final.mp4');
 
 console.log(`\n[unit-logic] ${passed} passed, ${failed} failed, ${passed + failed} total`);
 for (const r of results) if (!r.pass) console.log(`  ✗ ${r.name}  ${r.detail}`);

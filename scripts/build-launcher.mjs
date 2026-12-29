@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const prom = promisify(execFile);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SITE = join(ROOT, 'docs');
+const SITE = join(ROOT, 'site');
 const OUT = process.argv[2] || join(ROOT, 'downloads', 'NebulaConvert.command');
 const MARK = '__NEBULA_PAYLOAD_MARKER__';
 
@@ -22,8 +22,10 @@ await prom('tar', ['-czf', tgzPath, '-C', SITE, '--exclude', 'downloads', '.']);
 const tgz = await readFile(tgzPath);
 const b64 = tgz.toString('base64').replace(/(.{200})/g, '$1\n');
 
-// 2) compose: template script + marker + payload
-const template = await readFile(join(ROOT, 'scripts', 'launcher-template.sh'), 'utf8');
+// 2) compose: template script + marker + payload (sha stamped for staleness check)
+const { createHash } = await import('node:crypto');
+const sha = createHash('sha256').update(tgz).digest('hex').slice(0, 16);
+const template = (await readFile(join(ROOT, 'scripts', 'launcher-template.sh'), 'utf8')).replace('__NEBULA_PAYLOAD_SHA__', sha);
 await mkdir(dirname(OUT), { recursive: true });
 await writeFile(OUT, template + '\n' + MARK + '\n' + b64 + '\n');
 await chmod(OUT, 0o755);

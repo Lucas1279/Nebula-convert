@@ -6,8 +6,26 @@
 #  The ENTIRE website is embedded below the payload marker — this
 #  single file works fully offline after you download it.
 #  (Linux/Windows-WSL: run with bash instead of double-click.)
+#
+#  GOT "could not be executed because you do not have appropriate
+#  access privileges"?  Browsers strip the executable bit from
+#  downloaded files. Two fixes, either works:
+#    • Easiest: download NebulaConvert-mac.zip from the site footer,
+#      unzip it (the ZIP preserves the executable bit), double-click.
+#    • Or run once in Terminal:  chmod +x NebulaConvert.command
+#      then double-click. (Running via `bash NebulaConvert.command`
+#      also self-heals the bit — see below.)
 # ============================================================
 set -u
+
+# ---- self-heal: restore the executable bit + drop quarantine ----
+# If this script is running at all, make sure a future double-click
+# works too. Best-effort: never fail because of this.
+chmod +x "$0" 2>/dev/null || true
+if [ "$(uname 2>/dev/null)" = "Darwin" ]; then
+  xattr -d com.apple.quarantine "$0" 2>/dev/null || true
+fi
+
 MARK="__NEBULA_PAYLOAD_MARKER__"
 SRC="$HOME/.nebulaconvert-site"
 SITE_DIR="$SRC/site"
@@ -23,8 +41,11 @@ b64decode() { # macOS base64 uses -D, GNU uses -d; try both, then openssl
 }
 
 # ---- 1) extract the embedded website (or use ./site next to me) ----
-if [ -f "$SITE_DIR/index.html" ]; then
-  : # already extracted
+# Re-extract when the payload hash differs — keeps a re-downloaded
+# launcher from silently serving a stale extracted copy.
+expected_sha="__NEBULA_PAYLOAD_SHA__"
+if [ -f "$SITE_DIR/index.html" ] && [ "$(cat "$SITE_DIR/.payload-sha" 2>/dev/null)" = "$expected_sha" ]; then
+  : # already extracted and current
 elif [ -d "$(dirname "$0")/site" ]; then
   SITE_DIR="$(cd "$(dirname "$0")/site" && pwd)"
 elif grep -q "^$MARK$" "$0" 2>/dev/null; then
@@ -35,6 +56,7 @@ elif grep -q "^$MARK$" "$0" 2>/dev/null; then
   mkdir -p "$SITE_DIR"
   tar -xzf "$SRC/site.tgz" -C "$SITE_DIR" 2>>"$LOG" \
     || { echo "✗ Extraction failed — see $LOG"; exit 1; }
+  printf '%s' "$expected_sha" > "$SITE_DIR/.payload-sha"
 else
   echo "✗ No embedded payload and no ./site folder next to this launcher — re-download it."
   exit 1

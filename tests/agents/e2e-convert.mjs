@@ -26,11 +26,15 @@ async function probeJson(ffprobe, file) {
 }
 
 function sumStreams(data) {
-  const v = (data.streams || []).find((s) => s.codec_type === 'video');
-  const a = (data.streams || []).filter((s) => s.codec_type === 'audio');
+  const streams = data.streams || [];
+  // attached_pic streams (mp4 'covr' artwork) are images, not playable video
+  const v = streams.find((s) => s.codec_type === 'video' && s.disposition?.attached_pic !== 1);
+  const pics = streams.filter((s) => s.disposition?.attached_pic === 1);
+  const a = streams.filter((s) => s.codec_type === 'audio');
   return {
     duration: Number(data.format?.duration || 0),
     video: v ? { codec: v.codec_name, w: Number(v.width), h: Number(v.height), profile: v.profile, level: v.level } : null,
+    coverPics: pics.map((p) => p.codec_name),
     audio: a.map((x) => ({ codec: x.codec_name, channels: Number(x.channels || 0) })),
   };
 }
@@ -368,6 +372,103 @@ async function main() {
       row.status = 'fail'; row.note = (e?.message || String(e)).slice(0, 160); fail++;
       console.log(`  ✗ ${row.case} — ${row.note}`); rows.push(row);
     }
+  }
+
+  // ---- v2.1 features: trim, audio-extract, track chooser, presets, frame cover ----
+  {
+    const row = { case: 'trim: 1s→3s lossless', status: 'unknown', note: '' };
+    try {
+      await page.evaluate(() => window.__nebula.setTrim('1', '3'));
+      const size = await page.evaluate(async () => (await window.__nebula.convertToBuffer(window.__nebula.getCurrentFile(), { mode: 'turbo' })).bytes.length);
+      const buf = await pullOutputBytes(size);
+      const outPath = join(outDir, 'trimmed.mp4');
+      wfs(outPath, buf);
+      const out = sumStreams(await probeJson(ffprobe, outPath));
+      if (Math.abs((out.duration || 0) - 2) <= 0.4) { row.status = 'pass'; row.note = `trimmed duration ${out.duration.toFixed(2)}s (≈2s expected), ${buf.length}B`; pass++; console.log(`  ✓ ${row.case} — ${row.note}`); }
+      else { row.status = 'fail'; row.note = `duration ${out.duration?.toFixed(2)}s ≠ ~2s`; fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+      await page.evaluate(() => window.__nebula.setTrim('', ''));
+    } catch (e) { row.status = 'fail'; row.note = (e?.message || '').slice(0, 140); fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+    rows.push(row);
+  }
+
+  {
+    const row = { case: 'audio-extract mode: video dropped', status: 'unknown', note: '' };
+    try {
+      const size = await page.evaluate(async () => (await window.__nebula.convertToBuffer(window.__nebula.getCurrentFile(), { mode: 'audio' })).bytes.length);
+      const buf = await pullOutputBytes(size);
+      const outPath = join(outDir, 'extracted.m4a');
+      wfs(outPath, buf);
+      const out = sumStreams(await probeJson(ffprobe, outPath));
+      if (!out.video && out.audio.length && out.audio.every((a) => a.codec === 'aac')) { row.status = 'pass'; row.note = `audio-only ${out.audio.map((a) => a.codec + '/' + a.channels + 'ch').join(',')} in m4a, ${buf.length}B`; pass++; console.log(`  ✓ ${row.case} — ${row.note}`); }
+      else { row.status = 'fail'; row.note = `video=${!!out.video} audio=${JSON.stringify(out.audio)}`; fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+    } catch (e) { row.status = 'fail'; row.note = (e?.message || String(e)).slice(0, 140); fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+    rows.push(row);
+  }
+
+  {
+    const row = { case: 'audio chooser: only track 1 kept', status: 'unknown', note: '' };
+    try {
+      await page.setInputFiles('#fileInput', join(FIX, '1080p-h264-ac3.mkv'));
+      await page.waitForFunction((n) => window.__nebula.getState().file === n && window.__nebula.getState().analysis, '1080p-h264-ac3.mkv', { timeout: 30000 });
+      await page.evaluate(() => window.__nebula.setEnabledAudioTracks([0]));
+      const size = await page.evaluate(async () => (await window.__nebula.convertToBuffer(window.__nebula.getCurrentFile(), { mode: 'turbo' })).bytes.length);
+      const buf = await pullOutputBytes(size);
+      const outPath = join(outDir, 'one-audio.mp4');
+      wfs(outPath, buf);
+      const out = sumStreams(await probeJson(ffprobe, outPath));
+      if (out.video && out.audio.length === 1) { row.status = 'pass'; row.note = `exactly 1 audio track (${out.audio[0].codec}/${out.audio[0].channels}ch) + video`; pass++; console.log(`  ✓ ${row.case} — ${row.note}`); }
+      else { row.status = 'fail'; row.note = `audio tracks = ${out.audio.length}`; fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+      await page.evaluate(() => window.__nebula.setEnabledAudioTracks(null));
+    } catch (e) { row.status = 'fail'; row.note = (e?.message || '').slice(0, 140); fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+    rows.push(row);
+  }
+
+  {
+    const row = { case: 'presets: chips apply settings', status: 'unknown', note: '' };
+    try {
+      const mode = await page.evaluate(() => window.__nebula.applyPresetById('tiny'));
+      const mode2 = await page.evaluate(() => window.__nebula.applyPresetById('ps5-4k'));
+      if (mode === 'compress' && mode2 === 'proof') { row.status = 'pass'; row.note = `tiny→compress, ps5-4k→proof`; pass++; console.log(`  ✓ ${row.case} — ${row.note}`); }
+      else { row.status = 'fail'; row.note = `modes: ${mode}, ${mode2}`; fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+    } catch (e) { row.status = 'fail'; row.note = (e?.message || '').slice(0, 140); fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+    rows.push(row);
+  }
+
+  {
+    const row = { case: 'frame-grab cover fallback', status: 'unknown', note: '' };
+    try {
+      await page.setInputFiles('#fileInput', join(FIX, 'clip.mov'));
+      await page.waitForFunction((n) => window.__nebula.getState().file === n && window.__nebula.getState().analysis, 'clip.mov', { timeout: 30000 });
+      await page.evaluate(() => window.__nebula.clearCover());
+      const grab = await page.evaluate(() => window.__nebula.grabFrameCover());
+      if (!grab) { row.status = 'skip'; row.note = 'frame grab unavailable on this platform'; pskip++; console.log(`  ~ ${row.case} — ${row.note}`); rows.push(row); }
+      else {
+        const size = await page.evaluate(async () => (await window.__nebula.convertToBuffer(window.__nebula.getCurrentFile(), { mode: 'turbo' })).bytes.length);
+        const buf = await pullOutputBytes(size);
+        const outPath = join(outDir, 'frame-cover.mp4');
+        wfs(outPath, buf);
+        const data = await probeJson(ffprobe, outPath);
+        const pics = (data.streams || []).filter((s) => s.disposition?.attached_pic === 1);
+        if (pics.length === 1) { row.status = 'pass'; row.note = `grabbed frame (${grab.bytes}B) embedded as attached_pic`; pass++; console.log(`  ✓ ${row.case} — ${row.note}`); }
+        else { row.status = 'fail'; row.note = `attached_pic streams = ${pics.length}`; fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+        await page.evaluate(() => window.__nebula.clearCover());
+      }
+    } catch (e) { row.status = 'fail'; row.note = (e?.message || '').slice(0, 140); fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+    rows.push(row);
+  }
+
+  {
+    const row = { case: 'PWA: manifest + sw reachable', status: 'unknown', note: '' };
+    try {
+      const mres = await page.evaluate(async () => {
+        const m = await fetch('manifest.webmanifest');
+        const s = await fetch('sw.js');
+        return { manifest: m.status, sw: s.status, name: (await m.json()).short_name };
+      });
+      if (mres.manifest === 200 && mres.sw === 200 && mres.name === 'NebulaConvert') { row.status = 'pass'; row.note = `manifest 200 (short_name ${mres.name}), sw.js 200 — installable offline`; pass++; console.log(`  ✓ ${row.case} — ${row.note}`); }
+      else { row.status = 'fail'; row.note = JSON.stringify(mres); fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+    } catch (e) { row.status = 'fail'; row.note = (e?.message || '').slice(0, 140); fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+    rows.push(row);
   }
 
   // ---- garbage / unsupported honesty ---------------------------------------
