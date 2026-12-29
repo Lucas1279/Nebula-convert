@@ -1,7 +1,7 @@
 /* NebulaConvert service worker — makes the site installable & fully offline.
    Precaches the app shell; runtime-caches everything else cache-first.
    Bump the version string to invalidate all caches. */
-const VERSION = 'nc-v2-20261228l';
+const VERSION = 'nc-v2-20261228n';
 const PRECACHE = [
   './',
   './index.html',
@@ -12,9 +12,6 @@ const PRECACHE = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './vendor/mediabunny.js',
-  './downloads/NebulaConvert-mac.zip',
-  './downloads/NebulaConvert.command',
-  './downloads/nebulaconvert-offline.zip',
 ];
 
 self.addEventListener('install', (event) => {

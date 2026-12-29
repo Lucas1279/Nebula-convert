@@ -65,6 +65,7 @@ h1{font-size:clamp(2.3rem,6vw,4.2rem); line-height:1.02; margin:18px 0 10px; let
 .btn:hover:not(:disabled){transform:translateY(-1px); border-color:rgba(160,190,255,.7)}
 .btn:disabled{opacity:.48; cursor:not-allowed}
 .btn.primary{background:linear-gradient(92deg,#38bdf8,#818cf8 55%,#e879f9); color:#071022; border:none; box-shadow:0 12px 34px rgba(99,140,255,.35)}
+.btn.ghost{background:transparent; border-style:dashed; color:#a9f0d1; border-color:rgba(120,255,205,.45)}
 .btn.primary:disabled{background:linear-gradient(92deg,#4b5d85,#5b5f91); color:#c7cdf0}
 .btn.small{padding:8px 13px; font-size:.88rem}
 .btn.danger{background:linear-gradient(180deg,#6b2234,#451422); border-color:rgba(255,130,155,.45)}
@@ -241,7 +242,6 @@ ol.ps5-steps code{color:#bfe9ff}
     </div>
     <div class="btn-row">
       <button class="btn" id="browseBtn">Browse for videos…</button>
-      <a class="btn small" id="offlineHdrBtn" href="downloads/NebulaConvert-mac.zip" download style="text-decoration:none" title="macOS one-click launcher (ZIP) — unzip, then double-click NebulaConvert.command">⬇️ Run offline — macOS one-click launcher</a>
       <span class="tiny muted" id="pickedName"></span>
     </div>
     <input type="file" id="fileInput" accept=".mkv,.mp4,.mov,.m4v,.m2ts,.mts,.ts,.webm,.ogv,.ogg,.mp3,.flac,.wav,.aac,.m4a,video/*,audio/*" multiple hidden>
@@ -406,8 +406,10 @@ ol.ps5-steps code{color:#bfe9ff}
     <details class="faq" style="margin-top:12px"><summary>🕘 Recent conversions (kept only on this device)</summary><div class="faq-body" id="historyList"><p class="tiny muted">Nothing yet.</p></div></details>
     <div class="btn-row" id="doneBtns">
       <a class="btn primary" id="dlAgainBtn" hidden>⬇ Download again</a>
+      <button class="btn ghost" id="freeStorageBtn" hidden>🧹 Free temporary storage</button>
       <button class="btn" id="convertAnotherBtn">Convert another video</button>
     </div>
+    <p class="tiny muted" id="freeStorageNote" hidden style="margin-top:8px">The temporary copy in browser storage deletes itself when you start another conversion (or after 10 minutes). Your Downloads file stays untouched — only press “Free” for extra space, ideally after Safari has finished saving the file.</p>
 
     <h3>🎮 Putting it on the PS5</h3>
     <ol class="ps5-steps">
@@ -466,23 +468,20 @@ ol.ps5-steps code{color:#bfe9ff}
   <footer>
     <div>🎬 <strong>NebulaConvert</strong> — sibling of <a href="https://lucas1279.github.io/nebula-iso2god/">Nebula ISO2GOD</a>, same nebula, different mission.</div>
     <div class="btn-row" style="margin-top:10px; flex-wrap:wrap; gap:10px" id="offlineRow">
-      <a class="btn small" href="downloads/NebulaConvert-mac.zip" download title="macOS one-click launcher (ZIP) — unzip, then double-click NebulaConvert.command">
-        ⬇️ Offline launcher · macOS <span class="tiny">(.zip — unzip, then double-click)</span></a>
-      <a class="btn small" href="downloads/NebulaConvert.command" download title="Raw launcher file — browsers strip its executable bit, so run `chmod +x NebulaConvert.command` in Terminal first">
-        ⬇️ Raw .command <span class="tiny">(needs chmod +x)</span></a>
-      <a class="btn small" href="downloads/nebulaconvert-offline.zip" download title="Plain site folder for Linux/WSL">
+      <a class="btn small" href="downloads/NebulaConvert-mac.zip" download title="One-command offline app — unzip, then double-click NebulaConvert.command">
+        ⬇️ Download the one-command app <span class="tiny">macOS · offline (.zip)</span></a>
+      <a class="btn small" href="downloads/nebulaconvert-offline.zip" download title="Plain site folder for Linux/WSL — unzip and open localhost in a browser">
         ⬇️ Offline bundle <span class="tiny">(.zip — Linux/WSL)</span></a>
       <a class="btn small" href="https://github.com/lucas1279/Nebula-convert" target="_blank" rel="noopener">⭐ Full GitHub build</a>
     </div>
     <div class="tiny" id="offlineOk" style="display:none; margin-top:8px; color:#34d399">✅ Running offline from your machine — this copy needs no internet.</div>
-    <div class="tiny muted" style="margin-top:8px">The offline launcher embeds this entire website in one file — download it once and the converter runs from your machine with no internet. <strong>Use the .zip button:</strong> browsers strip the executable bit from a bare <code>.command</code> download (macOS then says “could not be executed…”), but the ZIP preserves it — unzip, double-click, done. If Gatekeeper still asks on first run, right-click → Open once. The raw <code>.command</code> link also works if you first run <code>chmod +x NebulaConvert.command</code> in Terminal.</div>
+    <div class="tiny muted" style="margin-top:8px">The one-command app embeds this entire website in a single self-extracting file — download it once and the converter runs from your machine with no internet. <strong>Use the .zip button:</strong> the ZIP preserves the executable bit, so unzip → double-click → done. (A bare <code>.command</code> download loses its executable bit in most browsers on macOS.) If Gatekeeper still asks on first run, right-click → Open once.</div>
     <script>
       (function () {
         try {
           var h = location.hostname;
           if (location.protocol === 'file:' || h === '127.0.0.1' || h === 'localhost' || h === '') {
             var row = document.getElementById('offlineRow'); if (row) row.style.display = 'none';
-            var hdr = document.getElementById('offlineHdrBtn'); if (hdr) hdr.style.display = 'none';
             var hero = document.getElementById('offlineHeroDl'); if (hero) hero.style.display = 'none';
             var ok = document.getElementById('offlineOk'); if (ok) ok.style.display = '';
           }
@@ -493,6 +492,6 @@ ol.ps5-steps code{color:#bfe9ff}
   </footer>
 </div>
 
-<script type="module" src="./app.js?v=v2-20261228l"></script>
+<script type="module" src="./app.js?v=v2-20261228n"></script>
 </body>
 </html>

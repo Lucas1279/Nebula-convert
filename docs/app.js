@@ -41,6 +41,7 @@ const els = {
   cleanNameChk: $('cleanNameChk'),
   candSearchRow: $('candSearchRow'), candSearchInput: $('candSearchInput'), candSearchGo: $('candSearchGo'), candStatus: $('candStatus'),
   fat32Note: $('fat32Note'), historyList: $('historyList'),
+  freeStorageBtn: $('freeStorageBtn'), freeStorageNote: $('freeStorageNote'),
 };
 
 const hasSavePicker = typeof window.showSaveFilePicker === 'function';
@@ -54,6 +55,7 @@ const state = {
   t0: 0, timer: 0, bytesWritten: 0, maxProgress: 0,
   discardedTracks: [], lastResult: null,
   parsedTitle: null, coverImage: null, sourceCover: null, skipSourceCover: false, autoCoverTried: false,
+  opfsStaged: null, // { name, size, cleanup } — pending temp-copy release (auto + manual)
   // v2.1: batch queue, track chooser, candidates
   queue: [], queueStatus: [], batchMode: false, dirHandle: null,
   audioTrackRefs: [], enabledAudioTracks: null, // null = all tracks
@@ -906,7 +908,7 @@ async function cleanupStaleOpfsFiles() {
   if (typeof navigator.storage?.getDirectory !== 'function') return;
   try {
     const root = await navigator.storage.getDirectory();
-    const staleBefore = Date.now() - 24 * 60 * 60 * 1000;
+    const staleBefore = Date.now() - 60 * 60 * 1000;
     for await (const [name, handle] of root.entries()) {
       if (!name.startsWith('nebulaconvert-') || handle.kind !== 'file') continue;
       try {
@@ -1414,7 +1416,13 @@ async function startConversion() {
       triggerDownload(state.blobUrl, state.blobName);
       state.writable = null;
       log(`MP4 staged in site storage (OPFS) and handed to Downloads — ${fmtBytes(outSize)} in ${fmtClock(elapsed)}`);
-      setTimeout(() => { void opfsOutput.cleanup?.(); }, 2 * 60 * 60 * 1000);
+      // Track the temp copy and release it automatically: on the next conversion,
+      // 10 minutes from now, or immediately when the user taps “Free storage”.
+      state.opfsStaged = { name: opfsOutput.name, size: outSize, cleanup: () => opfsOutput.cleanup?.() };
+      if (els.freeStorageBtn) { els.freeStorageBtn.hidden = false; els.freeStorageBtn.textContent = `🧹 Free ${fmtBytes(outSize)} of site storage`; }
+      if (els.freeStorageNote) els.freeStorageNote.hidden = false;
+      log(`Temporary copy auto-deletes in 10 minutes, on the next conversion, or now via “Free storage” — your Downloads file is never affected.`);
+      setTimeout(() => { void releaseStagedOutput('temporary copy expired after 10 minutes'); }, 10 * 60 * 1000);
     } else {
       const buf = output.target.buffer;
       outSize = buf?.byteLength || 0;
@@ -1490,6 +1498,22 @@ els.cancelBtn.addEventListener('click', async () => {
   try { await state.conversion?.cancel(); } catch (e) { console.warn(e); }
 });
 
+// Deletes this session's staged MP4 temp copy (idempotent). The file handed to
+// the Downloads flow lives in the browser's download store — unaffected.
+async function releaseStagedOutput(why) {
+  const staged = state.opfsStaged;
+  if (!staged) return false;
+  state.opfsStaged = null;
+  try { await staged.cleanup?.(); } catch { /* already gone */ }
+  try { if (state.blobUrl) URL.revokeObjectURL(state.blobUrl); } catch { /* ignore */ }
+  state.blobUrl = null; state.blob = null;
+  if (els.dlAgainBtn) { els.dlAgainBtn.disabled = true; els.dlAgainBtn.title = 'Temporary copy deleted — the Downloads file is unaffected.'; }
+  if (els.freeStorageBtn) els.freeStorageBtn.hidden = true;
+  if (els.freeStorageNote) els.freeStorageNote.hidden = true;
+  log(`🧹 Freed ${fmtBytes(staged.size)} of temporary browser storage (${why}). Your Downloads file is untouched.`);
+  return true;
+}
+
 function triggerDownload(url, name) {
   const a = document.createElement('a');
   a.href = url; a.download = name;
@@ -1516,6 +1540,7 @@ function finish(elapsed, outSize, toDisk, modeLabel) {
     <div class="est"><div class="k">Source</div><div class="v">${fmtBytes(state.file.size)}</div></div>`;
   if (els.fat32Note) els.fat32Note.hidden = !(outSize > 4 * 1024 ** 3);
   els.dlAgainBtn.hidden = toDisk;
+  if (els.dlAgainBtn) { els.dlAgainBtn.disabled = false; els.dlAgainBtn.title = ''; }
   if (!toDisk) { els.dlAgainBtn.href = state.blobUrl; els.dlAgainBtn.download = state.blobName; }
   els.doneCard.hidden = false;
   els.doneCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1524,8 +1549,10 @@ function finish(elapsed, outSize, toDisk, modeLabel) {
 
 els.resetBtn.addEventListener('click', resetAll);
 els.convertAnotherBtn.addEventListener('click', resetAll);
+if (els.freeStorageBtn) els.freeStorageBtn.addEventListener('click', () => { void releaseStagedOutput('freed on your request'); });
 function resetAll() {
   if (state.converting) return;
+  void releaseStagedOutput('starting another conversion');
   try { state.input?.dispose?.(); } catch { /* ignore */ }
   if (state.blobUrl) URL.revokeObjectURL(state.blobUrl);
   state.file = null; state.input = null; state.analysis = null; state.handle = null;

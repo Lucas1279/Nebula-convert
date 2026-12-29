@@ -16,6 +16,8 @@ PS5-ready MP4 **entirely in your browser**. Nothing is uploaded; there is no ser
 - **Rich audio** — 5.1 (448 kbps) and 7.1 (768 kbps) AAC layouts preserved; mono/stereo copy
 - **Cover art** — parses the title from the filename, finds the poster via iTunes/Wikipedia and embeds it in the MP4 `covr` atom (opt-out; only the title string is sent). No poster online? A frame is grabbed from the video itself, or pick any local image.
 - **Audio sync** — duration drift asserted ≤ 0.3–0.6 s across the whole test matrix
+- **Auto temp-cleanup** — the staged copy in browser storage (OPFS) deletes itself when you start another conversion, after 10 minutes, or via a “Free storage” button — never touching your Downloads file
+- **Clean file names** — scene-style junk in the filename is stripped; the output keeps just “Movie Title (Year).mp4” (toggleable)
 - **Honest limits** — AVI/WMV/FLV/VOB and MPEG-2/VC-1 can't be decoded by browsers; the app says so immediately instead of failing mysteriously
 
 ### v2.1 additions
