@@ -181,6 +181,8 @@ ol.ps5-steps code{color:#bfe9ff}
 .cand-search input{flex:1 1 180px; padding:8px 12px; border-radius:10px; border:1px solid var(--line); background:rgba(4,8,24,.8); color:var(--text); font-size:.9rem}
 .cand-search input:focus{outline:none; border-color:var(--accent)}
 .cand-search .tiny{color:var(--muted)}
+.hero-download{display:flex; flex-direction:column; align-items:flex-start; gap:6px; margin-top:16px; padding:12px 16px; border:1px solid var(--line); border-radius:14px; background:rgba(16,24,56,.55); max-width:600px; backdrop-filter:blur(10px)}
+.hero-download .btn{font-size:1.02rem; padding:12px 18px}
 </style>
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#0b1230">
@@ -215,6 +217,10 @@ ol.ps5-steps code{color:#bfe9ff}
        Everything happens inside your browser: your file never leaves this computer, and it is read and
        written in small pieces, so even a <strong>20&nbsp;GB</strong> movie converts without choking.</p>
     <div class="badges" id="supportBadges"></div>
+    <div class="hero-download" id="offlineHeroDl">
+      <a class="btn" href="downloads/NebulaConvert-mac.zip" download style="text-decoration:none" title="One-command offline app — the entire converter in a single file">⬇️ Download the one-command app <span class="tiny">macOS · offline</span></a>
+      <span class="tiny muted">Unzip → double-click <code>NebulaConvert.command</code> → the converter opens in your browser at <code>localhost</code> — no internet, no install, nothing leaves your Mac. Runs fully offline after one download.</span>
+    </div>
     <div class="steps" aria-label="How it works">
       <div class="step"><b><span class="n">1</span> Import</b><span>Drop in an <span class="kbd">.mkv</span>, <span class="kbd">.mp4</span>, <span class="kbd">.mov</span>, <span class="kbd">.m2ts</span>, <span class="kbd">.webm</span>… The tracks, codecs and resolution are analysed instantly.</span></div>
       <div class="step"><b><span class="n">2</span> Convert</b><span>Lossless <em>turbo remux</em> whenever possible — only the parts PS5/Mac can’t play get re-encoded, using your hardware.</span></div>
@@ -472,6 +478,7 @@ ol.ps5-steps code{color:#bfe9ff}
           if (location.protocol === 'file:' || h === '127.0.0.1' || h === 'localhost' || h === '') {
             var row = document.getElementById('offlineRow'); if (row) row.style.display = 'none';
             var hdr = document.getElementById('offlineHdrBtn'); if (hdr) hdr.style.display = 'none';
+            var hero = document.getElementById('offlineHeroDl'); if (hero) hero.style.display = 'none';
             var ok = document.getElementById('offlineOk'); if (ok) ok.style.display = '';
           }
         } catch (e) { /* ignore */ }
@@ -481,6 +488,6 @@ ol.ps5-steps code{color:#bfe9ff}
   </footer>
 </div>
 
-<script type="module" src="./app.js?v=v2-20261228g"></script>
+<script type="module" src="./app.js?v=v2-20261228i"></script>
 </body>
 </html>

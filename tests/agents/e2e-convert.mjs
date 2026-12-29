@@ -85,6 +85,20 @@ async function main() {
   // write garbage fixtures
   for (const g of GARBAGE) writeFileSync(join(FIX, g.f), g.bytes);
 
+  // Embedded-cover fixture: poster attached as an MKV attachment (mirrors YTS-style files).
+  // Generated once into results/ so it never depends on fixtures/ regeneration.
+  try {
+    const coverSrc = join(RESULTS, 'cover-source.mkv');
+    const posterPath = join(RESULTS, 'cover-poster.jpg');
+    const basePath = join(RESULTS, 'cover-base.mkv');
+    const ffmpeg = findFfmpeg();
+    await execFileP(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=24:duration=2', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=2', '-c:v', 'libx264', '-c:a', 'aac', '-pix_fmt', 'yuv420p', basePath]);
+    await execFileP(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=600x900:duration=1', '-frames:v', '1', '-q:v', '3', posterPath]);
+    await execFileP(ffmpeg, ['-y', '-v', 'error', '-i', basePath, '-attach', posterPath, '-metadata:s:t', 'mimetype=image/jpeg', '-c', 'copy', coverSrc]);
+  } catch (e) {
+    console.log('  ⚠ could not generate embedded-cover fixture (ffmpeg required):', String(e).slice(0, 100));
+  }
+
   const { server, url } = await startServer();
   console.log(`[e2e] server ${url}`);
 
@@ -454,6 +468,28 @@ async function main() {
         await page.evaluate(() => window.__nebula.clearCover());
       }
     } catch (e) { row.status = 'fail'; row.note = (e?.message || '').slice(0, 140); fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+    rows.push(row);
+  }
+
+  {
+    const row = { case: 'embedded cover: source MKV poster survives turbo remux', status: 'unknown', note: '' };
+    try {
+      const coverFixture = join(RESULTS, 'cover-source.mkv');
+      const exists = await stat(coverFixture).then(() => true, () => false);
+      if (!exists) throw new Error('embedded-cover fixture was not generated (ffmpeg required)');
+      await page.setInputFiles('#fileInput', coverFixture);
+      await page.waitForFunction((n) => window.__nebula.getState().file === n && window.__nebula.getState().analysis, 'cover-source.mkv', { timeout: 30000 });
+      const cover = await page.evaluate(() => window.__nebula.getCover());
+      if (!cover || cover.source !== 'source') throw new Error(`source cover not auto-attached: ${JSON.stringify(cover)}`);
+      const size = await page.evaluate(async () => (await window.__nebula.convertToBuffer(window.__nebula.getCurrentFile(), { mode: 'turbo' })).bytes.length);
+      const buf = await pullOutputBytes(size);
+      const outPath = join(outDir, 'embedded-cover.mp4');
+      wfs(outPath, buf);
+      const data = await probeJson(ffprobe, outPath);
+      const pics = (data.streams || []).filter((s) => s.disposition?.attached_pic === 1);
+      if (pics.length === 1) { row.status = 'pass'; row.note = `MKV poster (${cover.bytes}B) auto-attached and preserved in covr`; pass++; console.log(`  ✓ ${row.case} — ${row.note}`); }
+      else { row.status = 'fail'; row.note = `attached_pic streams = ${pics.length}`; fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+    } catch (e) { row.status = 'fail'; row.note = (e?.message || String(e)).slice(0, 160); fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
     rows.push(row);
   }
 

@@ -265,6 +265,51 @@ export function parseMovieTitle(filename) {
 }
 
 /* ================================================================
+   v2.2 feature helpers: cover-art preservation
+   ================================================================ */
+
+/**
+ * Merge the source file's embedded images with an explicitly chosen cover
+ * for the output MP4's 'covr' atom.
+ *
+ * Rules:
+ *   - chosen cover                    → [chosen]     (wins; no duplicates)
+ *   - skip (user removed the cover)   → []           (no covr written)
+ *   - otherwise                       → carried, with kind coerced to
+ *                                       'coverFront' (mediabunny only
+ *                                       writes covr for coverFront)
+ *   - nothing                         → []
+ *
+ * @param {{ carried?: {data: Uint8Array, mimeType?: string, kind?: string, name?: string}[],
+ *           chosen?: { data: Uint8Array, mimeType?: string, source?: string, label?: string } | null,
+ *           skip?: boolean }} arg
+ * @returns {{ data: Uint8Array, mimeType: string, kind: 'coverFront', name: string, description?: string }[]}
+ */
+export function mergeCoverImages({ carried, chosen, skip } = {}) {
+  const chosenImg = chosen?.data?.length ? chosen : null;
+  if (chosenImg) {
+    return [{
+      data: chosenImg.data,
+      mimeType: chosenImg.mimeType || 'image/jpeg',
+      kind: 'coverFront',
+      name: chosenImg.label || 'cover',
+      description: `Cover art via ${chosenImg.source || 'manual'} — added by NebulaConvert`,
+    }];
+  }
+  if (skip) return [];
+  const list = Array.isArray(carried) ? carried : [];
+  return list
+    .filter((img) => img?.data?.length)
+    .map((img) => ({
+      data: img.data,
+      mimeType: img.mimeType || 'image/jpeg',
+      kind: 'coverFront',
+      name: img.name || 'Embedded cover',
+      description: 'Embedded cover from the source file — preserved by NebulaConvert',
+    }));
+}
+
+/* ================================================================
    v2.1 feature helpers: trim, stutter guard, presets, batch naming
    ================================================================ */
 

@@ -9,6 +9,7 @@ import {
   audioPolicyFor, cap4kHeight, compressPlan as pureCompressPlan, planFor as purePlanFor,
   classifyFile, isAudioContainer, summarizeAnalysis, parseMovieTitle,
   estimateVideoBitrate, stutterRisk, clampTrim, PRESETS, batchOutputName,
+  mergeCoverImages,
   PS5_MAX_WIDTH, PS5_MAX_HEIGHT,
 } from './engine-logic.js';
 import { findCover, detectImageMime, listCoverCandidates, fetchCandidateImage } from './cover-art.js';
@@ -51,7 +52,7 @@ const state = {
   converting: false, cancelRequested: false,
   t0: 0, timer: 0, bytesWritten: 0, maxProgress: 0,
   discardedTracks: [], lastResult: null,
-  parsedTitle: null, coverImage: null, autoCoverTried: false,
+  parsedTitle: null, coverImage: null, sourceCover: null, skipSourceCover: false, autoCoverTried: false,
   // v2.1: batch queue, track chooser, candidates
   queue: [], queueStatus: [], batchMode: false, dirHandle: null,
   audioTrackRefs: [], enabledAudioTracks: null, // null = all tracks
@@ -288,6 +289,7 @@ function resetAnalysis() {
   try { state.input?.dispose?.(); } catch { /* ignore */ }
   state.input = null; state.analysis = null; state.handle = null;
   state.enabledAudioTracks = null; state.audioTrackRefs = [];
+  state.sourceCover = null; state.skipSourceCover = false; state.coverImage = null;
   clearCandidateGrid();
   els.chosenPath.textContent = '';
   els.fileCard.hidden = true; els.progressCard.hidden = true; els.doneCard.hidden = true;
@@ -362,6 +364,21 @@ async function analyze(file, opts = {}) {
     // Cover-art title (pure parser from engine-logic) — used by the poster lookup.
     state.parsedTitle = parseMovieTitle(file.name);
     state.autoCoverTried = false;
+    // Embedded cover carried in the source (e.g. MKV attachments)? Use it
+    // automatically — it is the real poster for this file. Auto-find stays off.
+    try {
+      const mdTags = await input.getMetadataTags();
+      const src = (mdTags?.images || []).find((im) => im?.data?.length) || null;
+      state.sourceCover = src ? {
+        data: src.data,
+        mimeType: src.mimeType || 'image/jpeg',
+        kind: 'coverFront',
+        source: 'source',
+        label: src.name ? `Embedded cover: ${src.name}` : 'Embedded cover (source file)',
+      } : null;
+      state.skipSourceCover = false;
+      if (state.sourceCover) state.coverImage = state.sourceCover;
+    } catch { state.sourceCover = null; state.coverImage = null; }
     renderAnalysis();
 
     // Default to PS5-proof only when this browser can plausibly decode and re-encode AV1.
@@ -437,6 +454,7 @@ function renderAnalysis() {
   updatePlan();
   updateEstimate();
   renderAudioTracks();
+  renderCover();
   maybeAutoCover();
   // Stutter guard: very high bitrate videos can stutter in the PS5 Media Gallery.
   if (a.vinfo && a.duration) {
@@ -473,8 +491,9 @@ function renderCover() {
   strip.hidden = !state.analysis;
   els.coverTitle.textContent = state.parsedTitle?.title || '';
   const bytes = state.coverImage?.data?.length || 0;
+  const srcLabel = state.coverImage?.source === 'source' ? 'from the source file' : state.coverImage?.source;
   els.coverStatus.textContent = has
-    ? `${state.coverImage.label || 'image'} · ${state.coverImage.source} · ${fmtBytes(bytes)} — embedded as MP4 cover art`
+    ? `${state.coverImage.label || 'image'} · ${srcLabel} · ${fmtBytes(bytes)} — embedded as MP4 cover art`
     : (state.parsedTitle?.query ? `looking up “${state.parsedTitle.query}”… will embed as cover art` : 'optional — embedded into the MP4 (covr atom)');
   if (has) {
     try {
@@ -566,7 +585,7 @@ function wireCoverUI() {
   els.candSearchGo?.addEventListener('click', () => showCoverCandidates(state.parsedTitle, els.candSearchInput?.value));
   els.candSearchInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') showCoverCandidates(state.parsedTitle, e.target.value); });
   els.coverInput.addEventListener('change', () => { attachCoverFile(els.coverInput.files[0]); els.coverInput.value = ''; });
-  els.coverRemoveBtn.addEventListener('click', () => { state.coverImage = null; clearCandidateGrid(); renderCover(); });
+  els.coverRemoveBtn.addEventListener('click', () => { state.coverImage = null; state.skipSourceCover = true; clearCandidateGrid(); renderCover(); });
   // Editable title: fix a mis-parsed name, then re-search covers manually.
   const titleSpan = els.coverTitle;
   const titleInput = document.createElement('input');
@@ -596,13 +615,14 @@ function buildConversionTags() {
     const tags = { ...(inputTags || {}) };
     const title = state.parsedTitle?.title;
     if (title) tags.title = title;
-    const img = state.coverImage;
-    if (img) {
-      tags.images = [...(inputTags?.images || []), {
-        data: img.data, mimeType: img.mimeType, kind: 'coverFront',
-        name: img.label || 'cover', description: `Cover art via ${img.source} — added by NebulaConvert`,
-      }];
-    }
+    // Cover preservation rules:
+    //   explicit pick/find/frame/source cover → [chosen] (mediabunny writes only coverFront)
+    //   else source-embedded images carried in the MKV/MP4 → preserved with kind coerced
+    //   else user removed the cover → no covr written
+    const img = state.coverImage || null;
+    const carried = inputTags?.images || [];
+    const merged = mergeCoverImages({ carried, chosen: img, skip: state.skipSourceCover });
+    if (merged.length) tags.images = merged; else delete tags.images;
     return tags;
   };
 }
@@ -1491,6 +1511,7 @@ function resetAll() {
   try { state.input?.dispose?.(); } catch { /* ignore */ }
   if (state.blobUrl) URL.revokeObjectURL(state.blobUrl);
   state.file = null; state.input = null; state.analysis = null; state.handle = null;
+  state.sourceCover = null; state.skipSourceCover = false; state.coverImage = null;
   state.blob = null; state.blobUrl = null; state.conversion = null; state.writable = null;
   state.opfsOutput = null; state.outputMethod = 'memory';
   els.pickedName.textContent = ''; els.chosenPath.textContent = '';
@@ -1766,10 +1787,11 @@ Object.assign(__nebula, {
     const mime = detectImageMime(data) || mimeType;
     if (!mime) throw new Error('not a jpeg/png image');
     state.coverImage = { data, mimeType: mime, source, label };
+    state.skipSourceCover = false;
     renderCover();
     return { bytes: data.length, mimeType: mime };
   },
-  clearCover: () => { state.coverImage = null; renderCover(); },
+  clearCover: () => { state.coverImage = null; state.skipSourceCover = true; renderCover(); },
 });
 
 /* --- ?debug=1 live state overlay ------------------------------------------ */

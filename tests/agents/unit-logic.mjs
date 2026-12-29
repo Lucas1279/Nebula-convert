@@ -5,6 +5,7 @@ import {
   avcCompliance, hevcLevel, inferPs5VideoStatus, audioPolicyFor, cap4kHeight,
   classifyFile, isAudioContainer, compressPlan, planFor, codecLabel, parseMovieTitle,
   estimateVideoBitrate, stutterRisk, clampTrim, PRESETS, batchOutputName,
+  mergeCoverImages,
   PS5_MAX_WIDTH, PS5_MAX_HEIGHT,
 } from '../../docs/engine-logic.js';
 
@@ -136,6 +137,28 @@ check('presets: smallest is 720 compress', PRESETS.find((p) => p.id === 'tiny').
 check('batchOutputName: mp4', batchOutputName('Movie.2020.mkv', 'turbo') === 'Movie.2020.mp4');
 check('batchOutputName: m4a for audio mode', batchOutputName('Song.flac', 'audio') === 'Song.m4a');
 check('batchOutputName: keeps dotted name', batchOutputName('My.Video.final.mp4', 'turbo') === 'My.Video.final.mp4');
+
+// ---- mergeCoverImages: MP4 covr preservation rules ----
+{
+  const img = (n, kind = 'unknown') => ({ data: new Uint8Array([0xff, 0xd8, 0xff, n]), mimeType: 'image/jpeg', kind, name: kind === 'unknown' ? 'poster.jpg' : kind });
+  const carried = [img(1), img(2, 'coverBack')];
+  const chosen = { data: new Uint8Array([9, 9, 9]), mimeType: 'image/jpeg', source: 'itunes', label: 'The Matrix' };
+
+  const carriedOnly = mergeCoverImages({ carried });
+  check('cover: carried coerced to coverFront (covr only writes coverFront)', carriedOnly.length === 2 && carriedOnly.every((i) => i.kind === 'coverFront'));
+  check('cover: carried name fallback when present', carriedOnly[0].name === 'poster.jpg');
+
+  const chosenOnly = mergeCoverImages({ chosen });
+  check('cover: chosen wins alone', chosenOnly.length === 1 && chosenOnly[0].data[0] === 9 && chosenOnly[0].kind === 'coverFront');
+
+  const both = mergeCoverImages({ carried, chosen });
+  check('cover: chosen suppresses carried (no duplicate covr)', both.length === 1 && both[0].data[0] === 9);
+
+  check('cover: skip drops carried only', mergeCoverImages({ carried, skip: true }).length === 0);
+  check('cover: chosen survives skip (user picks a new one after removing)', mergeCoverImages({ carried, chosen, skip: true }).length === 1);
+  check('cover: nothing → []', mergeCoverImages({}).length === 0);
+  check('cover: image without data dropped', mergeCoverImages({ carried: [{ data: new Uint8Array(0) }, img(3)] }).length === 1);
+}
 
 console.log(`\n[unit-logic] ${passed} passed, ${failed} failed, ${passed + failed} total`);
 for (const r of results) if (!r.pass) console.log(`  ✗ ${r.name}  ${r.detail}`);
