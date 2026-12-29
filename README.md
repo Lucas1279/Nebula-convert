@@ -1,5 +1,9 @@
 # 🌌 NebulaConvert — any media → PS5-ready MP4, 100% local
 
+## ⬇️ [Download the one-command offline app](https://lucas1279.github.io/Nebula-convert/downloads/NebulaConvert-mac.zip) — macOS
+
+**One click:** `https://lucas1279.github.io/Nebula-convert/downloads/NebulaConvert-mac.zip` → unzip → double-click `NebulaConvert.command`. The entire converter runs on your Mac with **no internet and no install** — the file is self-extracting; it starts a tiny local server and opens your browser. (If macOS asks, right-click → Open once. The launcher keeps your executable bit — don't use the raw `.command` link, browsers strip it.)
+
 **Website:** https://lucas1279.github.io/Nebula-convert/ · Sibling of [Nebula ISO2GOD](https://lucas1279.github.io/nebula-iso2god/)
 
 Convert MKV, WebM, MOV, MPEG-TS/M2TS, MP4 — and audio files (MP3/FLAC/WAV/M4A/OGG) — into a

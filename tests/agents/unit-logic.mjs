@@ -5,7 +5,7 @@ import {
   avcCompliance, hevcLevel, inferPs5VideoStatus, audioPolicyFor, cap4kHeight,
   classifyFile, isAudioContainer, compressPlan, planFor, codecLabel, parseMovieTitle,
   estimateVideoBitrate, stutterRisk, clampTrim, PRESETS, batchOutputName,
-  mergeCoverImages,
+  mergeCoverImages, rankWikiTitles,
   PS5_MAX_WIDTH, PS5_MAX_HEIGHT,
 } from '../../docs/engine-logic.js';
 
@@ -159,6 +159,22 @@ check('batchOutputName: keeps dotted name', batchOutputName('My.Video.final.mp4'
   check('cover: nothing → []', mergeCoverImages({}).length === 0);
   check('cover: image without data dropped', mergeCoverImages({ carried: [{ data: new Uint8Array(0) }, img(3)] }).length === 1);
 }
+
+
+check('rankWikiTitles: exact punctuation-insensitive match wins', (() => {
+  const r = rankWikiTitles(['Avengers Endgame: Encore', 'Avengers: Endgame', 'List of box office records set by Avengers'], 'Avengers Endgame');
+  return r[0] === 'Avengers: Endgame';
+})());
+check('rankWikiTitles: List of… demoted below exact', (() => {
+  const r = rankWikiTitles(['List of Shrek', 'Shrek', 'Shrek the Third'], 'Shrek');
+  return r[0] === 'Shrek';
+})());
+check('rankWikiTitles: sequel stays after exact', (() => {
+  const r = rankWikiTitles(['Shrek 2', 'Shrek'], 'Shrek');
+  return r[0] === 'Shrek';
+})());
+check('rankWikiTitles: returns copy of input order for empty query', JSON.stringify(rankWikiTitles(['b', 'a'], '')) === '["b","a"]');
+check('rankWikiTitles: handles non-array input safely', JSON.stringify(rankWikiTitles(null, 'x')) === '[]');
 
 console.log(`\n[unit-logic] ${passed} passed, ${failed} failed, ${passed + failed} total`);
 for (const r of results) if (!r.pass) console.log(`  ✗ ${r.name}  ${r.detail}`);

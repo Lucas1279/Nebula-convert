@@ -1,7 +1,7 @@
 /* NebulaConvert service worker — makes the site installable & fully offline.
    Precaches the app shell; runtime-caches everything else cache-first.
    Bump the version string to invalidate all caches. */
-const VERSION = 'nc-v2-20261228i';
+const VERSION = 'nc-v2-20261228j';
 const PRECACHE = [
   './',
   './index.html',

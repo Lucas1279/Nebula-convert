@@ -24,6 +24,7 @@
    Privacy: only the parsed TITLE string is sent to these search
    endpoints. The media file itself never leaves the device.
    ================================================================ */
+import { rankWikiTitles } from './engine-logic.js';
 
 /** Upgrade an iTunes artwork URL from 100x100 to ~600x600 (still small). */
 export function upgradeArtworkUrl(url) {
@@ -281,10 +282,19 @@ export async function findCover(parsed, { fetchImpl = globalThis.fetch, isAudio 
   } catch { /* fall through to Wikipedia */ }
 
   // --- 2) Wikipedia: search → REST summary per hit title ---
+  // Search both the full query and the bare title, then re-rank so the actual
+  // film article outranks near-misses ("Avengers Endgame: Encore", "List of…").
   let titles = [];
   try {
     const res = await backoffFetch(wikiSearchUrl(query), fetchImpl);
     titles = parseWikiSearchResponse(await JSONish(res));
+    if (parsed.title && parsed.title !== query) {
+      try {
+        const resBare = await backoffFetch(wikiSearchUrl(parsed.title), fetchImpl);
+        titles = [...new Set([...titles, ...parseWikiSearchResponse(await JSONish(resBare))])];
+      } catch { /* bare-title search is a bonus, not required */ }
+    }
+    titles = rankWikiTitles(titles, parsed.title || query);
   } catch { /* 3) below may still work on the bare title */
     titles = [query];
   }
@@ -358,7 +368,14 @@ export async function listCoverCandidates(parsed, { fetchImpl = globalThis.fetch
   let searchOk = false;
   try {
     const res = await backoffFetch(wikiSearchUrl(query), fetchImpl);
-    titles = parseWikiSearchResponse(await JSONish(res)).slice(0, 3);
+    titles = parseWikiSearchResponse(await JSONish(res));
+    if (parsed.title && parsed.title !== query) {
+      try {
+        const resBare = await backoffFetch(wikiSearchUrl(parsed.title), fetchImpl);
+        titles = [...new Set([...titles, ...parseWikiSearchResponse(await JSONish(resBare))])];
+      } catch { /* optional */ }
+    }
+    titles = rankWikiTitles(titles, parsed.title || query).slice(0, 3);
     searchOk = true;
   } catch { titles = [query]; }
   for (const title of titles) {
