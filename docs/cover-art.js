@@ -294,11 +294,20 @@ export async function findCover(parsed, { fetchImpl = globalThis.fetch, isAudio 
         titles = [...new Set([...titles, ...parseWikiSearchResponse(await JSONish(resBare))])];
       } catch { /* bare-title search is a bonus, not required */ }
     }
-    titles = rankWikiTitles(titles, parsed.title || query);
+    titles = rankWikiTitles(titles, parsed.title || query, parsed.year || null);
   } catch { /* 3) below may still work on the bare title */
     titles = [query];
   }
-  for (const title of titles.slice(0, 3)) {
+  // Exact-article probes are the highest-probability shots: the page named
+  // exactly like the parsed title (redirects followed) is almost always the
+  // film — try it first, plus the "(YYYY film)" disambiguated form, which
+  // resolves collisions like "Her" (musician) vs "Her (2013 film)".
+  const probes = [];
+  if (parsed.title) probes.push(parsed.title);
+  if (parsed.title && parsed.year) probes.push(`${parsed.title} (${parsed.year} film)`);
+  if (parsed.title && parsed.year && /^the\s/i.test(parsed.title)) probes.push(`${parsed.title.replace(/^the\s+/i, '')} (${parsed.year} film)`);
+  titles = [...new Set([...probes, ...titles])];
+  for (const title of titles.slice(0, 4)) {
     candidates.push({ url: wikiSummaryUrl(title), name: title, kind: 'wiki', via: 'wikipedia', indirect: true });
     try {
       const sumRes = await backoffFetch(wikiSummaryUrl(title), fetchImpl);
@@ -313,7 +322,7 @@ export async function findCover(parsed, { fetchImpl = globalThis.fetch, isAudio 
 
   // --- 3) Wikipedia: poster-named files used on the article (direct thumbs) ---
   // last-ditch rung of the ladder: non-poster article images allowed as fallback
-  for (const title of titles.slice(0, 3)) {
+  for (const title of titles.slice(0, 4)) {
     const posters = await wikiPosterCandidates(title, { fetchImpl, includeFallback: true });
     for (const p of posters) {
       candidates.push({ url: p.url, name: p.name, kind: 'wiki-poster', via: 'wikipedia' });
@@ -375,7 +384,10 @@ export async function listCoverCandidates(parsed, { fetchImpl = globalThis.fetch
         titles = [...new Set([...titles, ...parseWikiSearchResponse(await JSONish(resBare))])];
       } catch { /* optional */ }
     }
-    titles = rankWikiTitles(titles, parsed.title || query).slice(0, 3);
+    titles = rankWikiTitles(titles, parsed.title || query, parsed.year || null).slice(0, 4);
+    const probes = [parsed.title];
+    if (parsed.title && parsed.year) probes.push(`${parsed.title} (${parsed.year} film)`);
+    titles = [...new Set([...probes.filter(Boolean), ...titles])].slice(0, 4);
     searchOk = true;
   } catch { titles = [query]; }
   for (const title of titles) {

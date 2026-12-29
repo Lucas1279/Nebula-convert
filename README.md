@@ -71,7 +71,7 @@ vendored engine in `docs/vendor/` (Mediabunny 1.62.1 + local WASM AAC/AC-3/Opus 
 ```
 npm test               # everything: unit → cover → probe → engine remux → browser E2E
 node tests/run-all.mjs --no-e2e   # skip the browser suite
-npm run test:unit      # 88 pure-logic assertions (instant)
+npm run test:unit      # 96 pure-logic assertions (instant)
 npm run test:cover     # poster parsers + real MP4 covr embed round-trip
 ```
 

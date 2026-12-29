@@ -175,6 +175,18 @@ check('rankWikiTitles: sequel stays after exact', (() => {
 })());
 check('rankWikiTitles: returns copy of input order for empty query', JSON.stringify(rankWikiTitles(['b', 'a'], '')) === '["b","a"]');
 check('rankWikiTitles: handles non-array input safely', JSON.stringify(rankWikiTitles(null, 'x')) === '[]');
+check('rankWikiTitles: year disambiguates same-word titles (Her)', (() => {
+  const r = rankWikiTitles(['H.E.R.', 'Her (2013 film)', 'Her (film)'], 'Her', 2013);
+  return r[0] === 'Her (2013 film)';
+})());
+check('rankWikiTitles: year bonus ranks Blade Runner 2049 above 2099', (() => {
+  const r = rankWikiTitles(['Blade Runner 2099', 'Blade Runner 2049'], 'Blade Runner 2049', 2017);
+  return r[0] === 'Blade Runner 2049';
+})());
+check('parse: CJK full-width period separates and year is detected', (() => {
+  const p = parseMovieTitle('君の名は。2016.MULTi.2160p.mkv');
+  return p.title === '君の名は' && p.year === 2016;
+})());
 
 console.log(`\n[unit-logic] ${passed} passed, ${failed} failed, ${passed + failed} total`);
 for (const r of results) if (!r.pass) console.log(`  ✗ ${r.name}  ${r.detail}`);

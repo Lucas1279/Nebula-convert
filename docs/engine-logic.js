@@ -231,9 +231,9 @@ export function parseMovieTitle(filename) {
   let name = filename.replace(/\.[a-z0-9]{1,5}$/i, '');
   // scene-style "All-Hyphen-Name-2019-1080p-x264" (hyphens are the ONLY separators) → hyphens are spaces.
   // (Names that already use dots/underscores/spaces keep intra-token hyphens: "Spider-Man", "web-dl".)
-  if (!/[\s._]/.test(name) && (name.match(/-/g) || []).length >= 2) name = name.replace(/-/g, ' ');
+  if (!/[\s._。！？：；、]/.test(name) && (name.match(/-/g) || []).length >= 2) name = name.replace(/-/g, ' ');
   // separators → spaces (scene-style dashes split; human-style " - " survives)
-  name = name.replace(/[._]+/g, ' ')
+  name = name.replace(/[._。！？：；、]+/g, ' ')
     .replace(/(\S)[-–—](?=\s|$)/g, '$1 ')
     .replace(/\s{2,}/g, ' ')
     .trim();
@@ -243,7 +243,7 @@ export function parseMovieTitle(filename) {
   let working = m && m.index > 0 ? name.slice(0, m.index) : name;
 
   // year extraction: use the LAST year found before any junk tail
-  const yearMatches = [...working.matchAll(/(?:^|[ ._([\-])((?:19\d{2}|20[0-2]\d))(?=$|[ ._)\/\]-])/g)];
+  const yearMatches = [...working.matchAll(/(?:^|[ ._([\-。：、])((?:19\d{2}|20[0-2]\d))(?=$|[ ._)\/\]-。）」])/g)];
   let year = null;
   if (yearMatches.length) {
     const last = yearMatches[yearMatches.length - 1];
@@ -278,12 +278,15 @@ export function parseMovieTitle(filename) {
  * pages are pushed down; shorter, closer matches win ties.
  * @param {string[]} titles
  * @param {string}   rawQuery - the parsed title (not with the year)
+ * @param {number|string|null} [year] - parsed year; articles that carry it
+ *   (e.g. "Her (2013 film)") get a disambiguation bonus
  * @returns {string[]} reranked titles
  */
-export function rankWikiTitles(titles, rawQuery) {
+export function rankWikiTitles(titles, rawQuery, year = null) {
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
   const q = norm(rawQuery);
   const tokens = String(rawQuery || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const yearStr = year ? String(year) : null;
   if (!q || !Array.isArray(titles)) return Array.isArray(titles) ? [...titles] : [];
   const score = (t) => {
     const nt = norm(t);
@@ -294,6 +297,7 @@ export function rankWikiTitles(titles, rawQuery) {
     else if (q.startsWith(nt) && nt.length >= 4) s += 35;
     const hits = tokens.filter((tok) => nt.includes(tok)).length;
     s += (hits / Math.max(1, tokens.length)) * 30;
+    if (yearStr && nt.includes(yearStr)) s += 45; // film-year disambiguation ("Her (2013 film)") should beat a same-word non-year match ("H.E.R.")
     if (/^list of/i.test(t)) s -= 80;
     if (/filmography|songs featured/i.test(t)) s -= 60;
     if (/\((?:disambiguation|franchise)\)/i.test(t)) s -= 15;
