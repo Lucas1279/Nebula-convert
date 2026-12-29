@@ -18,7 +18,8 @@ import { join } from 'node:path';
 import {
   upgradeArtworkUrl, itunesSearchUrl, parseItunesResponse,
   wikiSearchUrl, parseWikiSearchResponse, wikiSummaryUrl, parseWikiSummary,
-  detectImageMime, findCover,
+  wikiImagesUrl, parseWikiImagesResponse, wikiImageInfoUrl, parseWikiImageInfoResponse,
+  isPosterishFile, queryVariants, detectImageMime, findCover,
 } from '../../docs/cover-art.js';
 import { parseMovieTitle } from '../../docs/engine-logic.js';
 import { findFfprobe, findFfmpeg } from './ffmpeg-path.mjs';
@@ -58,6 +59,43 @@ check('itunes: 60x60 upgraded too', it[1].url.includes('/600x600bb.'), it[1].url
 check('itunes: empty safe', parseItunesResponse({ resultCount: 0 }).length === 0);
 check('itunes url: encoded query', itunesSearchUrl('The Matrix 1999').includes('term=The%20Matrix%201999'));
 check('itunes url: entity param', itunesSearchUrl('x', 'album').includes('entity=album'));
+check('itunes url: album uses media=music', itunesSearchUrl('x', 'album').includes('media=music'));
+check('itunes url: movie uses media=movie', itunesSearchUrl('x', 'movie').includes('media=movie'));
+
+const variants = queryVariants({ title: 'The Matrix', year: 1999, query: 'The Matrix 1999' });
+check('variants: query first', variants[0] === 'The Matrix 1999');
+check('variants: title included', variants.includes('The Matrix'));
+check('variants: leading article stripped', variants.includes('Matrix 1999') && variants.includes('Matrix'));
+check('variants: "film" suffix offered', variants.includes('The Matrix film'));
+check('variants: no duplicates', new Set(variants).size === variants.length);
+check('variants: empty safe', JSON.stringify(queryVariants(null)) === '[]');
+
+check('wiki images url: prop=images + cache', wikiImagesUrl('Shrek').includes('prop=images') && wikiImagesUrl('Shrek').includes('maxage=86400'));
+const imagesResp = parseWikiImagesResponse({ query: { pages: { 5: { images: [
+  { title: 'File:Spider-Man (2002 film) poster.jpg' },
+  { title: 'File:Shrek (2001 animated feature film).jpg' },
+  { title: 'File:Commons-logo.svg' },
+  { title: 'File:Wikiquote-logo.svg' },
+  { title: 'File:Flag of the United States.svg' },
+] } } } });
+check('wiki images: svgs/flags/icons rejected, jpegs kept', imagesResp.length === 2 && imagesResp.every((t) => /\.(jpe?g|png)$/i.test(t)), JSON.stringify(imagesResp));
+check('wiki images: poster-named files rank first', /poster/i.test(imagesResp[0] || ''), JSON.stringify(imagesResp));
+check('wiki images: empty safe', parseWikiImagesResponse(null).length === 0 && parseWikiImagesResponse({ }).length === 0);
+check('posterish: poster/theatrical/cover match, stills do not', isPosterishFile('File:Spider-Man (2002 film) poster.jpg') && isPosterishFile('Inception (2010) theatrical poster.jpg') && isPosterishFile('File:Greatest Hits (cover art).png') && !isPosterishFile('File:Shrek (2001 animated feature film).jpg') && !isPosterishFile('File:Blue iPod Nano.jpg'));
+
+const infoUrl = wikiImageInfoUrl(['Spider-Man (2002 film) poster.jpg', 'Shrek (2001 animated feature film).jpg'], 600);
+check('wiki imageinfo url: width param', infoUrl.includes('iiurlwidth=600') && infoUrl.includes('prop=imageinfo'));
+const titlesParam = new URL(infoUrl).searchParams.get('titles');
+const titlesParts = titlesParam.split('|');
+check('wiki imageinfo url: both files encoded behind one pipe', titlesParts.length === 2 && titlesParts.every((t) => t.startsWith('File:')), titlesParam);
+const infoResp = parseWikiImageInfoResponse({ query: { pages: {
+  10: { imageinfo: [{ url: 'https://upload.wikimedia.org/full.jpg', thumburl: 'https://upload.wikimedia.org/thumb.jpg', thumbwidth: 600, thumbheight: 900, mime: 'image/jpeg' }] },
+  11: { imageinfo: [{ url: 'https://upload.wikimedia.org/tiny.png', width: 48, height: 48 }] },
+  12: { },
+} } });
+check('wiki imageinfo: thumburl preferred', infoResp.length === 1 && infoResp[0].url === 'https://upload.wikimedia.org/thumb.jpg' && infoResp[0].width === 600, JSON.stringify(infoResp));
+check('wiki imageinfo: tiny rejected, missing tolerated', infoResp.every((i) => !i.url.includes('tiny')));
+check('wiki imageinfo: null safe', parseWikiImageInfoResponse(null).length === 0);
 
 const wikiSearchSample = { query: { search: [{ title: 'The Matrix', pageid: 30007 }, { title: 'The Matrix Reloaded' }, {}] } };
 const titles = parseWikiSearchResponse(wikiSearchSample);

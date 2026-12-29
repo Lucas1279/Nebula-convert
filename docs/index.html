@@ -177,6 +177,10 @@ ol.ps5-steps code{color:#bfe9ff}
 .cand-grid button img{width:100%; height:110px; object-fit:cover; display:block}
 .cand-grid button span{position:absolute; bottom:0; left:0; right:0; font-size:.62rem; padding:3px 5px; background:rgba(2,5,16,.85); color:#cfe6ff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
 .cand-grid button:hover{border-color:var(--accent)}
+.cand-search{display:flex; gap:8px; align-items:center; margin-top:10px; flex-wrap:wrap}
+.cand-search input{flex:1 1 180px; padding:8px 12px; border-radius:10px; border:1px solid var(--line); background:rgba(4,8,24,.8); color:var(--text); font-size:.9rem}
+.cand-search input:focus{outline:none; border-color:var(--accent)}
+.cand-search .tiny{color:var(--muted)}
 </style>
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#0b1230">
@@ -265,6 +269,11 @@ ol.ps5-steps code{color:#bfe9ff}
     </div>
     <input type="file" id="coverInput" accept="image/png,image/jpeg,image/webp,image/*" hidden>
     <div class="cand-grid" id="candGrid" hidden></div>
+    <div class="cand-search" id="candSearchRow" hidden>
+      <input type="text" id="candSearchInput" placeholder="Search posters… e.g. Shrek 2001" autocomplete="off" spellcheck="false">
+      <button class="btn small" id="candSearchGo" title="Search for a different poster term">🔍 Search</button>
+      <span class="tiny" id="candStatus"></span>
+    </div>
 
     <div class="audio-tracks" id="audioTracks" hidden></div>
 
@@ -472,6 +481,6 @@ ol.ps5-steps code{color:#bfe9ff}
   </footer>
 </div>
 
-<script type="module" src="./app.js?v=v2-20261228f"></script>
+<script type="module" src="./app.js?v=v2-20261228g"></script>
 </body>
 </html>

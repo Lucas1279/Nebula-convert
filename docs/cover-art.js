@@ -5,9 +5,21 @@
    from a parsed title. The browser calls `findCover()` which injects
    `fetch`; no DOM or browser globals are required for the logic.
 
-   Sources (both CORS-enabled, no API key):
-     1. iTunes Search API      — great quality, movies region-dependent
-     2. Wikipedia REST + action API — film/album articles, works everywhere
+   Sources (CORS-enabled, no API key):
+     1. iTunes Search API      — great quality; movies are
+                                 region/storefront dependent
+     2. Wikipedia REST summary — the lead image of film/album articles
+                                 is almost always the poster (works with
+                                 fair-use posters)
+     3. Wikipedia file lookup  — prop=images on the article, filtered to
+                                 poster-named files, then imageinfo gives
+                                 a direct thumb URL
+     4. Wikipedia with query variants (title+year, title, "title film",
+                                 title without the leading article) so
+                                 misses get more than one shot
+
+   Rate limits: Wikipedia 429s are common — every wiki call goes through
+   a retry-with-backoff helper instead of failing straight away.
 
    Privacy: only the parsed TITLE string is sent to these search
    endpoints. The media file itself never leaves the device.
@@ -19,9 +31,12 @@ export function upgradeArtworkUrl(url) {
   return url.replace(/\/(\d+)x(\d+)bb\./, '/600x600bb.');
 }
 
-/** iTunes Search API (https://performance-partners.apple.com/search-api). */
+/** iTunes Search API. Movies: media=movie/entity=movie. Albums: media=music/entity=album. */
 export function itunesSearchUrl(query, entity = 'movie', limit = 6) {
-  return `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=movie&entity=${entity}&limit=${limit}`;
+  const isAudio = entity === 'album' || entity === 'song' || entity === 'music';
+  const media = isAudio ? 'music' : 'movie';
+  const ent = isAudio ? 'album' : 'movie';
+  return `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=${media}&entity=${ent}&limit=${limit}`;
 }
 
 /**
@@ -41,9 +56,27 @@ export function parseItunesResponse(json) {
   return out;
 }
 
-/** Wikipedia action-API search (CORS via origin=*). */
+/** Search query variants — different spellings of the same film find different catalog entries. */
+export function queryVariants(parsed) {
+  const out = [];
+  const add = (q) => { const s = String(q || '').trim(); if (s && !out.includes(s)) out.push(s); };
+  add(parsed?.query);
+  add(parsed?.title);
+  const title = (parsed?.title || '').trim();
+  if (title) {
+    const noArticle = title.replace(/^(the|a|an)\s+/i, '').trim();
+    if (noArticle !== title) {
+      add(parsed?.year ? `${noArticle} ${parsed.year}` : noArticle);
+      add(noArticle);
+    }
+    add(`${title} film`);
+  }
+  return out;
+}
+
+/** Wikipedia action-API search (CORS via origin=*). maxage/smaxage hit edge caches, easing 429s. */
 export function wikiSearchUrl(query, limit = 5) {
-  return `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*&srlimit=${limit}&srsearch=${encodeURIComponent(query)}`;
+  return `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*&maxage=86400&smaxage=86400&srlimit=${limit}&srsearch=${encodeURIComponent(query)}`;
 }
 
 /** @returns {string[]} page titles */
@@ -52,7 +85,7 @@ export function parseWikiSearchResponse(json) {
   return hits.map((h) => h.title).filter(Boolean);
 }
 
-/** Wikipedia REST summary (title must be exact). */
+/** Wikipedia REST summary (title must be exact; redirects are followed server-side). */
 export function wikiSummaryUrl(title) {
   return `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`;
 }
@@ -70,6 +103,68 @@ export function parseWikiSummary(json) {
   // strip tracking params; upload.wikimedia serves with CORS *
   const url = cand.source.replace(/\?.*$/, '');
   return { url, width, height };
+}
+
+/** action=query&prop=images — lists every file used on the article page. */
+export function wikiImagesUrl(title, limit = 'max') {
+  return `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(title)}&prop=images&imlimit=${limit}&format=json&origin=*&maxage=86400&smaxage=86400`;
+}
+
+/** poster-ish filenames: theatrical/one-sheet/poster/cover. Other assets (SVGs, logos) rejected. */
+const POSTER_FILE_RE = /poster|theatrical|one[\s-]?sheet|cover|key[\s-]?art/i;
+const IMAGE_EXT_RE = /\.(jpe?g|png)$/i;
+const SAFE_EXCLUDE_RE = /icon|logo|flag|symbol|class=|stub|edit|lock/i;
+
+/** True when a File: title looks like a poster/cover rather than an article decoration. */
+export function isPosterishFile(title) {
+  return POSTER_FILE_RE.test(title || '');
+}
+
+/**
+ * Extracts image files from a prop=images response, JPEG/PNG only.
+ * Poster-named files first; remaining jpg/png files (production stills, etc.)
+ * follow as lower-priority fallbacks.
+ * @returns {string[]} File: titles.
+ */
+export function parseWikiImagesResponse(json) {
+  const pages = json?.query?.pages || {};
+  const all = [];
+  for (const p of Object.values(pages)) {
+    for (const img of Array.isArray(p?.images) ? p.images : []) {
+      if (img?.title) all.push(img.title);
+    }
+  }
+  const usable = all.filter((t) => IMAGE_EXT_RE.test(t) && !SAFE_EXCLUDE_RE.test(t));
+  const posterish = usable.filter((t) => POSTER_FILE_RE.test(t));
+  const rest = usable.filter((t) => !POSTER_FILE_RE.test(t));
+  return [...posterish, ...rest];
+}
+
+/** action=query&prop=imageinfo — resolves a File: title to a 600px thumbnail URL. */
+export function wikiImageInfoUrl(fileTitles, width = 600) {
+  const list = Array.isArray(fileTitles) ? fileTitles : [fileTitles];
+  // encode each title but keep the '|' separator literal
+  const titles = list.map((t) => encodeURIComponent(`File:${String(t).replace(/^File:/i, '')}`)).join('|');
+  return `https://en.wikipedia.org/w/api.php?action=query&titles=${titles}&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=${width}&format=json&origin=*&maxage=86400&smaxage=86400`;
+}
+
+/**
+ * Parses an imageinfo response into direct thumb URLs.
+ * @returns {{ url: string, width: number, height: number }[]}
+ */
+export function parseWikiImageInfoResponse(json) {
+  const pages = json?.query?.pages || {};
+  const out = [];
+  for (const p of Object.values(pages)) {
+    const info = Array.isArray(p?.imageinfo) ? p.imageinfo[0] : null;
+    const src = info?.thumburl || info?.url;
+    if (!src) continue;
+    const width = Number(info?.thumbwidth || info?.width || 0);
+    const height = Number(info?.thumbheight || info?.height || 0);
+    if (width && width < 200) continue; // icons are not posters
+    out.push({ url: src, width, height });
+  }
+  return out;
 }
 
 /** Magic-byte sniffing for the mime types the MP4 'covr' atom likes. */
@@ -90,6 +185,25 @@ const timeoutFetch = async (url, fetchImpl, ms = 8000) => {
   } finally { clearTimeout(t); }
 };
 
+/**
+ * Retry wrapper for Wikipedia — it answers 429 aggressively.
+ * Retries on 429/5xx/network errors with small backoffs.
+ */
+const backoffFetch = async (url, fetchImpl, { tries = 4, delays = [800, 2000, 4000] } = {}) => {
+  let lastErr;
+  for (let i = 0; i < tries; i++) {
+    try {
+      return await timeoutFetch(url, fetchImpl, 9000);
+    } catch (e) {
+      lastErr = e;
+      const retryable = /HTTP (429|5\d\d)/.test(String(e?.message || e)) || /abort|network|fetch/i.test(String(e?.message || e));
+      if (!retryable || i === tries - 1) throw e;
+      await new Promise((r) => setTimeout(r, delays[Math.min(i, delays.length - 1)]));
+    }
+  }
+  throw lastErr;
+};
+
 const JSONish = async (res) => {
   const text = (await res.text()).trim();
   // iTunes sometimes wraps JSON in callback junk when misconfigured — be forgiving.
@@ -98,58 +212,109 @@ const JSONish = async (res) => {
   return JSON.parse(start >= 0 ? text.slice(start, end + 1) : text);
 };
 
+const downloadPoster = async (url, fetchImpl) => {
+  const imgRes = await timeoutFetch(url, fetchImpl, 15000);
+  const buf = new Uint8Array(await imgRes.arrayBuffer());
+  const mime = detectImageMime(buf);
+  return mime ? { data: buf, mimeType: mime } : null;
+};
+
+/**
+ * Fetch poster-named files for a Wikipedia article and resolve them to
+ * direct thumb URLs. When `includeFallback` is set, non-poster jpg/png
+ * article files are also returned (lower priority) — the auto-pick ladder
+ * uses this as a last resort; the picker grid does not, to avoid junk.
+ * Never throws.
+ * @returns {Promise<{url: string, width: number, height: number, name: string}[]>}
+ */
+export async function wikiPosterCandidates(articleTitle, { fetchImpl = globalThis.fetch, includeFallback = false } = {}) {
+  try {
+    const res = await backoffFetch(wikiImagesUrl(articleTitle), fetchImpl);
+    const all = parseWikiImagesResponse(await JSONish(res));
+    const files = (includeFallback ? all : all.filter(isPosterishFile)).slice(0, 4);
+    if (!files.length) return [];
+    // one imageinfo call resolves all files at once
+    const infoRes = await backoffFetch(wikiImageInfoUrl(files, 600), fetchImpl);
+    return parseWikiImageInfoResponse(await JSONish(infoRes)).map((img) => ({ ...img, name: articleTitle }));
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Full lookup pipeline. Never throws — returns { cover: null, error } on any
  * failure so the UI can degrade gracefully (offline, region, etc.).
  *
+ * Ladder: iTunes (variants) → Wikipedia REST summary per hit title
+ *         → Wikipedia poster-named files per hit title.
+ *
  * @param {{ title: string, year: number|null, query: string }} parsed
- * @param {object} opts { fetchImpl, isAudio, verbose }
+ * @param {object} opts { fetchImpl, isAudio }
  * @returns {Promise<{ cover: { data: Uint8Array, mimeType: string, source: string, label: string } | null, candidates: any[], error: string|null }>}
  */
 export async function findCover(parsed, { fetchImpl = globalThis.fetch, isAudio = false } = {}) {
   const candidates = [];
-  if (!parsed?.query && !parsed?.title) return { cover: null, candidates, error: 'no title parsed from filename' };
+  const variants = queryVariants(parsed);
+  if (!variants.length) return { cover: null, candidates, error: 'no title parsed from filename' };
   const query = parsed.query || parsed.title;
 
   // --- 1) iTunes (movie posters / album artwork) ---
   try {
     const entity = isAudio ? 'album' : 'movie';
-    const res = await timeoutFetch(itunesSearchUrl(query, entity), fetchImpl);
-    const json = await JSONish(res);
-    const found = parseItunesResponse(json);
+    let found = [];
+    for (const v of variants.slice(0, 3)) {
+      try {
+        const res = await timeoutFetch(itunesSearchUrl(v, entity), fetchImpl);
+        found = parseItunesResponse(await JSONish(res));
+      } catch { /* try next variant */ }
+      if (found.length) break;
+    }
     candidates.push(...found.map((c) => ({ ...c, via: 'itunes' })));
     // prefer a candidate whose year matches the parsed year
     const best = (parsed.year && found.find((c) => c.year === parsed.year)) || found[0];
     if (best) {
-      const imgRes = await timeoutFetch(best.url, fetchImpl);
-      const buf = new Uint8Array(await imgRes.arrayBuffer());
-      const mime = detectImageMime(buf);
-      if (mime) {
-        return { cover: { data: buf, mimeType: mime, source: 'itunes', label: best.name || query }, candidates, error: null };
+      const img = await downloadPoster(best.url, fetchImpl);
+      if (img) {
+        return { cover: { ...img, source: 'itunes', label: best.name || query }, candidates, error: null };
       }
     }
   } catch { /* fall through to Wikipedia */ }
 
-  // --- 2) Wikipedia article image (film/album articles carry the poster) ---
+  // --- 2) Wikipedia: search → REST summary per hit title ---
+  let titles = [];
   try {
-    const res = await timeoutFetch(wikiSearchUrl(query), fetchImpl);
-    const titles = parseWikiSearchResponse(await JSONish(res));
-    for (const title of titles.slice(0, 3)) {
-      candidates.push({ url: wikiSummaryUrl(title), name: title, kind: 'wiki', via: 'wikipedia' });
-      try {
-        const sumRes = await timeoutFetch(wikiSummaryUrl(title), fetchImpl);
-        const img = parseWikiSummary(await JSONish(sumRes));
-        if (!img) continue;
-        const imgRes = await timeoutFetch(img.url, fetchImpl);
-        const buf = new Uint8Array(await imgRes.arrayBuffer());
-        const mime = detectImageMime(buf);
-        if (!mime) continue; // e.g. SVG logo — skip
-        return { cover: { data: buf, mimeType: mime, source: 'wikipedia', label: title }, candidates, error: null };
-      } catch { /* try next title */ }
-    }
-  } catch { /* both sources failed */ }
+    const res = await backoffFetch(wikiSearchUrl(query), fetchImpl);
+    titles = parseWikiSearchResponse(await JSONish(res));
+  } catch { /* 3) below may still work on the bare title */
+    titles = [query];
+  }
+  for (const title of titles.slice(0, 3)) {
+    candidates.push({ url: wikiSummaryUrl(title), name: title, kind: 'wiki', via: 'wikipedia', indirect: true });
+    try {
+      const sumRes = await backoffFetch(wikiSummaryUrl(title), fetchImpl);
+      const img = parseWikiSummary(await JSONish(sumRes));
+      if (!img) continue;
+      const poster = await downloadPoster(img.url, fetchImpl);
+      if (poster) {
+        return { cover: { ...poster, source: 'wikipedia', label: title }, candidates, error: null };
+      }
+    } catch { /* try next title */ }
+  }
 
-  return { cover: null, candidates, error: 'no cover found (offline or no match) — you can attach one manually' };
+  // --- 3) Wikipedia: poster-named files used on the article (direct thumbs) ---
+  // last-ditch rung of the ladder: non-poster article images allowed as fallback
+  for (const title of titles.slice(0, 3)) {
+    const posters = await wikiPosterCandidates(title, { fetchImpl, includeFallback: true });
+    for (const p of posters) {
+      candidates.push({ url: p.url, name: p.name, kind: 'wiki-poster', via: 'wikipedia' });
+      const poster = await downloadPoster(p.url, fetchImpl);
+      if (poster) {
+        return { cover: { ...poster, source: 'wikipedia', label: `${p.name} (poster)` }, candidates, error: null };
+      }
+    }
+  }
+
+  return { cover: null, candidates, error: 'no cover found (offline, rate-limited or no match) — you can attach one manually' };
 }
 
 /* ================================================================
@@ -157,30 +322,54 @@ export async function findCover(parsed, { fetchImpl = globalThis.fetch, isAudio 
    ================================================================ */
 
 /**
- * Lists candidate poster URLs (no image download) from iTunes + Wikipedia.
- * Never throws; returns [] when both sources fail.
+ * Lists candidate poster URLs (no image download) from iTunes + Wikipedia
+ * (REST-summary thumbs, plus direct poster-named file thumbs).
+ * Never throws; returns [] when all sources fail.
  * @returns {Promise<{url: string, label: string, source: string, year: number|null}[]>}
  */
-export async function listCoverCandidates(parsed, { fetchImpl = globalThis.fetch, max = 6, isAudio = false } = {}) {
+export async function listCoverCandidates(parsed, { fetchImpl = globalThis.fetch, max = 12, isAudio = false } = {}) {
   const out = [];
-  if (!parsed?.query && !parsed?.title) return out;
+  const seen = new Set();
+  const push = (item) => {
+    if (!item?.url || seen.has(item.url)) return;
+    seen.add(item.url);
+    out.push(item);
+  };
+  const variants = queryVariants(parsed);
+  if (!variants.length) return out;
   const query = parsed.query || parsed.title;
+
+  // --- iTunes, best variant first ---
   try {
     const entity = isAudio ? 'album' : 'movie';
-    const res = await timeoutFetch(itunesSearchUrl(query, entity), fetchImpl);
-    for (const c of parseItunesResponse(await JSONish(res))) {
-      out.push({ url: c.url, label: c.name || query, source: 'itunes', year: c.year });
-      if (out.length >= max) return out;
+    for (const v of variants.slice(0, 3)) {
+      try {
+        const res = await timeoutFetch(itunesSearchUrl(v, entity), fetchImpl);
+        for (const c of parseItunesResponse(await JSONish(res))) {
+          push({ url: c.url, label: c.name || query, source: 'itunes', year: c.year });
+        }
+      } catch { /* next variant */ }
+      if (out.filter((c) => c.source === 'itunes').length >= 6) break;
     }
   } catch { /* wikipedia next */ }
+
+  // --- Wikipedia: search → lead image + poster-named file thumbs ---
+  let titles = [];
+  let searchOk = false;
   try {
-    const res = await timeoutFetch(wikiSearchUrl(query), fetchImpl);
-    for (const title of parseWikiSearchResponse(await JSONish(res)).slice(0, 3)) {
-      out.push({ url: wikiSummaryUrl(title), label: title, source: 'wikipedia', year: null, indirect: true });
-      if (out.length >= max) return out;
+    const res = await backoffFetch(wikiSearchUrl(query), fetchImpl);
+    titles = parseWikiSearchResponse(await JSONish(res)).slice(0, 3);
+    searchOk = true;
+  } catch { titles = [query]; }
+  for (const title of titles) {
+    if (searchOk) push({ url: wikiSummaryUrl(title), label: title, source: 'wikipedia', year: null, indirect: true });
+    const posters = await wikiPosterCandidates(title, { fetchImpl });
+    for (const p of posters) {
+      push({ url: p.url, label: `${title} — poster`, source: 'wikipedia', year: null });
     }
-  } catch { /* both failed */ }
-  return out;
+    if (out.length >= max) break;
+  }
+  return out.slice(0, max);
 }
 
 /**
@@ -193,11 +382,11 @@ export async function fetchCandidateImage(candidate, { fetchImpl = globalThis.fe
   try {
     let url = candidate.url, label = candidate.label;
     if (candidate.indirect) {
-      const sum = parseWikiSummary(await JSONish(await timeoutFetch(url, fetchImpl)));
+      const sum = parseWikiSummary(await JSONish(await backoffFetch(url, fetchImpl)));
       if (!sum) return null;
       url = sum.url;
     }
-    const imgRes = await timeoutFetch(url, fetchImpl);
+    const imgRes = await timeoutFetch(url, fetchImpl, 15000);
     const buf = new Uint8Array(await imgRes.arrayBuffer());
     const mime = detectImageMime(buf);
     if (!mime) return null;

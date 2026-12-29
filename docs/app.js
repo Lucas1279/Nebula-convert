@@ -37,6 +37,7 @@ const els = {
   presetRow: $('presetRow'), trimRow: $('trimRow'), trimStart: $('trimStart'), trimEnd: $('trimEnd'),
   adjRow: $('adjRow'), optRotate: $('optRotate'), optFlip: $('optFlip'),
   queueStrip: $('queueStrip'), audioTracks: $('audioTracks'), candGrid: $('candGrid'),
+  candSearchRow: $('candSearchRow'), candSearchInput: $('candSearchInput'), candSearchGo: $('candSearchGo'), candStatus: $('candStatus'),
   fat32Note: $('fat32Note'), historyList: $('historyList'),
 };
 
@@ -562,6 +563,8 @@ function wireCoverUI() {
   if (!els.coverStrip) return;
   els.coverFindBtn.addEventListener('click', () => findCoverOnline());
   els.coverAttachBtn.addEventListener('click', () => els.coverInput.click());
+  els.candSearchGo?.addEventListener('click', () => showCoverCandidates(state.parsedTitle, els.candSearchInput?.value));
+  els.candSearchInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') showCoverCandidates(state.parsedTitle, e.target.value); });
   els.coverInput.addEventListener('change', () => { attachCoverFile(els.coverInput.files[0]); els.coverInput.value = ''; });
   els.coverRemoveBtn.addEventListener('click', () => { state.coverImage = null; clearCandidateGrid(); renderCover(); });
   // Editable title: fix a mis-parsed name, then re-search covers manually.
@@ -1147,23 +1150,43 @@ function renderAudioTracks() {
 }
 
 /* ---------------- poster candidates grid ---------------- */
+function setCandStatus(msg) { if (els.candStatus) els.candStatus.textContent = msg || ''; }
 function clearCandidateGrid() {
   state.lastCandidates = [];
   if (els.candGrid) { els.candGrid.hidden = true; els.candGrid.innerHTML = ''; }
+  setCandStatus('');
 }
-async function showCoverCandidates(parsed) {
+async function showCoverCandidates(parsed, customQuery) {
   clearCandidateGrid();
+  if (els.candSearchRow) els.candSearchRow.hidden = false;
   const isAudio = !state.analysis?.vinfo;
-  const candidates = await listCoverCandidates(parsed, { fetchImpl: fetch.bind(globalThis), max: 6, isAudio });
+  const q = String(customQuery ?? parsed?.query ?? parsed?.title ?? '').trim();
+  if (els.candSearchInput) els.candSearchInput.value = q;
+  if (!q) { setCandStatus('Type a movie or album title to search.'); return; }
+  setCandStatus(`🔍 Searching posters for “${q}”…`);
+  const searchParsed = { title: parsed?.title || q, year: parsed?.year ?? null, query: q };
+  const candidates = await listCoverCandidates(searchParsed, { fetchImpl: fetch.bind(globalThis), max: 12, isAudio });
   state.lastCandidates = candidates;
-  if (!candidates.length || !els.candGrid) return;
+  if (!candidates.length || !els.candGrid) {
+    setCandStatus('No posters found — try fewer words, e.g. just the title.');
+    return;
+  }
   els.candGrid.hidden = false;
   els.candGrid.innerHTML = candidates.map((c, i) => `<button data-cand="${i}" title="${c.label}"><img alt="${c.label}"><span>${c.source}: ${c.label}</span></button>`).join('');
-  for (const btn of els.candGrid.querySelectorAll('button[data-cand]')) {
+  let loaded = 0, settled = 0;
+  const buttons = [...els.candGrid.querySelectorAll('button[data-cand]')];
+  const checkAllDone = () => {
+    if (settled < buttons.length) return;
+    if (!loaded) setCandStatus('Couldn’t load the poster images (the search service may be busy) — try again in a minute, or attach an image manually.');
+    else setCandStatus(`Found ${loaded} poster${loaded > 1 ? 's' : ''} — click one to attach it.`);
+  };
+  for (const btn of buttons) {
     const cand = candidates[Number(btn.dataset.cand)];
     const img = btn.querySelector('img');
     fetchCandidateImage(cand, { fetchImpl: fetch.bind(globalThis) }).then((imgData) => {
-      if (!imgData) { btn.remove(); return; }
+      settled++;
+      if (!imgData) { btn.remove(); checkAllDone(); return; }
+      loaded++;
       cand.image = imgData;
       img.src = URL.createObjectURL(new Blob([imgData.data], { type: imgData.mimeType }));
       btn.addEventListener('click', () => {
@@ -1171,6 +1194,7 @@ async function showCoverCandidates(parsed) {
         renderCover();
         log(`[cover] picked candidate from ${imgData.source}: ${imgData.label}`);
       });
+      checkAllDone();
     });
   }
 }
