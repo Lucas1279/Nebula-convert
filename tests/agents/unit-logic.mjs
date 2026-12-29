@@ -7,7 +7,7 @@ import {
   estimateVideoBitrate, stutterRisk, clampTrim, PRESETS, batchOutputName, cleanOutputName,
   mergeCoverImages, rankWikiTitles,
   PS5_MAX_WIDTH, PS5_MAX_HEIGHT,
-} from '../../docs/engine-logic.js';
+} from '../../site/engine-logic.js';
 
 let passed = 0, failed = 0;
 const results = [];
@@ -182,7 +182,12 @@ check('cleanOutputName: illegal colon removed from title', cleanOutputName('Spid
 check('cleanOutputName: tidy name is left untouched', cleanOutputName('My Holiday.mp4', 'video') === 'My Holiday.mp4');
 check('cleanOutputName: junk but no year gives title only', cleanOutputName('WALL-E.1080p.BluRay.mp4', 'video') === 'WALL-E.mp4');
 check('cleanOutputName: REMASTERED tag dropped, year kept', cleanOutputName('Forrest.Gump.1994.REMASTERED.1080p.mkv', 'video') === 'Forrest Gump (1994).mp4');
-check('cleanOutputName: audio keeps original stem', cleanOutputName('Herbie.Hancock.-.Maiden.Voyage.FLAC.mp3', 'audio') === 'Herbie.Hancock.-.Maiden.Voyage.FLAC.m4a');
+check('cleanOutputName: audio simplifies audiobook/music junk too (artist – title kept)', cleanOutputName('Herbie.Hancock.-.Maiden.Voyage.FLAC.mp3', 'audio') === 'Herbie Hancock - Maiden Voyage.m4a');
+check('cleanOutputName: user sample — Home Alone', cleanOutputName('Home Alone 1990 REMASTERED 1080p BluRay HEVC x265 5.1 BONE.mkv', 'video') === 'Home Alone (1990).mp4');
+check('cleanOutputName: user sample — National Lampoons Christmas Vacation', cleanOutputName('National Lampoons Christmas Vacation 1989 Remastered 1080p BluRay HEVC x265 BONE.mkv', 'video') === 'National Lampoons Christmas Vacation (1989).mp4');
+check('cleanOutputName: user sample — Christmas Vacation already .mp4 still strips release tags', cleanOutputName('National Lampoons Christmas Vacation 1989 Remastered 1080p BluRay HEVC x265 BONE.mp4', 'video') === 'National Lampoons Christmas Vacation (1989).mp4');
+check('cleanOutputName: user sample — Home Alone audio extract keeps title+year as .m4a', cleanOutputName('Home Alone 1990 REMASTERED 1080p BluRay HEVC x265 5.1 BONE.mkv', 'audio') === 'Home Alone (1990).m4a');
+check('cleanOutputName: audio-only scene name simplifies', cleanOutputName('Daft.Punk.-.Discovery.1997.FLAC.flac', 'audio') === 'Daft Punk - Discovery (1997).m4a');
 check('cleanOutputName: empty input falls back safely', cleanOutputName('', 'video') === 'output.mp4');
 check('rankWikiTitles: year disambiguates same-word titles (Her)', (() => {
   const r = rankWikiTitles(['H.E.R.', 'Her (2013 film)', 'Her (film)'], 'Her', 2013);

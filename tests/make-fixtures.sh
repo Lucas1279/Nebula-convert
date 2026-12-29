@@ -111,5 +111,19 @@ log(){ echo "[fix] $1"; }
   -map 0:v -map 1:a -c:v libx264 -preset ultrafast -threads 1 -pix_fmt yuv420p \
   -c:a aac -b:a 192k -ac 2 -ar 48000 -shortest 1080p60.mp4 && log "1080p60.mp4" || log "FAIL 60fps"
 
+# --- unsupported containers / codecs (honesty tests) ---
+"$FF" -y -v error -threads 1 -f lavfi -i testsrc2=size=720x480:rate=30:duration=3 \
+  -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=3" \
+  -c:v mpeg2video -q:v 5 -c:a mp2 -b:a 192k mpeg2.ts && log "mpeg2.ts" || log "FAIL mpeg2"
+"$FF" -y -v error -threads 1 -f lavfi -i testsrc2=size=640x360:rate=30:duration=3 \
+  -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=3" \
+  -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -b:a 128k h264.avi && log "h264.avi" || log "FAIL h264.avi"
+
+# --- multichannel (7.1 FLAC inside MKV) — tiny on purpose; tests the 8-channel AAC policy path ---
+"$FF" -y -v error -threads 2 -f lavfi -i testsrc2=size=320x180:rate=24:duration=2 \
+  -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2" \
+  -map 0:v -map 1:a -c:v libx264 -preset ultrafast -tune fastdecode -pix_fmt yuv420p \
+  -c:a flac -ac 8 -ar 48000 -shortest multichan-71.mkv && log "multichan-71.mkv" || log "FAIL multichan-71"
+
 log "ALL DONE"
 ls -lh "$OUT"

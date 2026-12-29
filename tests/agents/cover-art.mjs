@@ -20,8 +20,8 @@ import {
   wikiSearchUrl, parseWikiSearchResponse, wikiSummaryUrl, parseWikiSummary,
   wikiImagesUrl, parseWikiImagesResponse, wikiImageInfoUrl, parseWikiImageInfoResponse,
   isPosterishFile, queryVariants, detectImageMime, findCover,
-} from '../../docs/cover-art.js';
-import { parseMovieTitle } from '../../docs/engine-logic.js';
+} from '../../site/cover-art.js';
+import { parseMovieTitle } from '../../site/engine-logic.js';
 import { findFfprobe, findFfmpeg } from './ffmpeg-path.mjs';
 
 const execFileP = promisify(execFile);

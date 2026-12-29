@@ -417,7 +417,8 @@ export function batchOutputName(sourceName, mode) {
  */
 export function cleanOutputName(sourceName, mode) {
   const fallbackBase = (sourceName || 'output').replace(/\.[a-z0-9]{1,5}$/i, '');
-  if (mode === 'audio') return `${fallbackBase}.m4a`;
+  const isAudio = mode === 'audio';
+  const ext = isAudio ? '.m4a' : '.mp4';
   try {
     const p = parseMovieTitle(sourceName);
     const tidy = (s) => String(s || '')
@@ -426,9 +427,9 @@ export function cleanOutputName(sourceName, mode) {
       .replace(/^[\s.\-]+|[\s.\-]+$/g, '')
       .trim();
     const title = tidy(p.title).slice(0, 90).replace(/[\s.\-]+$/g, '').trim();
-    if (!title || title.length < 2) return `${fallbackBase}.mp4`;
+    if (!title || title.length < 2) return `${fallbackBase}${ext}`;
     const hasJunk = /(19\d{2}|20[0-2]\d|2160|1080|720|480|uhd|hdr|web[- ]?dl|bluray|brrip|dvdrip|x264|x265|h\.?264|h\.?265|hevc|aac|dts|flac|opus|remastered|extended|director|proper|yts|rargb|galaxyrg)/i.test(fallbackBase);
-    if (!hasJunk && !p.year) return `${fallbackBase}.mp4`; // don't touch already-tidy names
-    return p.year ? `${title} (${p.year}).mp4` : `${title}.mp4`;
-  } catch { return `${fallbackBase}.mp4`; }
+    if (!hasJunk && !p.year) return `${fallbackBase}${ext}`; // don't touch already-tidy names
+    return p.year ? `${title} (${p.year})${ext}` : `${title}${ext}`;
+  } catch { return `${fallbackBase}${ext}`; }
 }

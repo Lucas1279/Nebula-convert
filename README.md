@@ -9,7 +9,7 @@
 Convert MKV, WebM, MOV, MPEG-TS/M2TS, MP4 — and audio files (MP3/FLAC/WAV/M4A/OGG) — into a
 PS5-ready MP4 **entirely in your browser**. Nothing is uploaded; there is no server.
 
-- **Turbo remux** — video copied bit-for-bit, incompatible audio rebuilt as AAC-LC
+- **Turbo remux** — video copied bit-for-bit, audio that can't be copied in place rebuilt as AAC-LC (incl. AAC from QuickTime .mov sources; AAC in MP4/MKV copies untouched)
 - **PS5-proof** — re-encodes anything to Sony's official combo (H.264 High ≤ L5.2 + AAC-LC)
 - **Compress** — resolution/quality targets with live size estimates
 - **4K end-to-end** — 4K H.264/HEVC remux and VP9→H.264 4K re-encode, capped to PS5's 4096×2160
@@ -18,7 +18,7 @@ PS5-ready MP4 **entirely in your browser**. Nothing is uploaded; there is no ser
 - **Audio sync** — duration drift asserted ≤ 0.3–0.6 s across the whole test matrix
 - **Auto temp-cleanup** — the staged copy in browser storage (OPFS) deletes itself when you start another conversion, after 10 minutes, or via a “Free storage” button — never touching your Downloads file
 - **Clean file names** — scene-style junk in the filename is stripped; the output keeps just “Movie Title (Year).mp4” (toggleable)
-- **Honest limits** — AVI/WMV/FLV/VOB and MPEG-2/VC-1 can't be decoded by browsers; the app says so immediately instead of failing mysteriously
+- **Honest limits** — AVI/WMV/FLV/VOB and MPEG-2/VC-1 can't be decoded by browsers; the app says so immediately instead of failing mysteriously. DTS/TrueHD sources are refused (no mute output), and AAC inside QuickTime (.mov) files is rebuilt as AAC-LC (video stays bit-for-bit); AAC inside MP4/MKV sources copies untouched
 
 ### v2.1 additions
 

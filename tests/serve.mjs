@@ -4,7 +4,7 @@ import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 
-const ROOT = new URL('../docs/', import.meta.url).pathname;
+const ROOT = new URL('../site/', import.meta.url).pathname;
 const PORT = Number(process.env.PORT || 0); // 0 => OS assigns a free port
 
 const MIME = {

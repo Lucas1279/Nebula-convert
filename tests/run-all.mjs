@@ -32,7 +32,10 @@ runs.push(await run('Unit: pure logic', './agents/unit-logic.mjs'));
 runs.push(await run('Cover: parsers + embed', './agents/cover-art.mjs'));
 runs.push(await run('Probe: fixture manifest', './agents/fixture-probe.mjs'));
 runs.push(await run('Engine: node remux', './agents/node-remux.mjs'));
-if (!noE2E) runs.push(await run('E2E: browser conversions', './agents/e2e-convert.mjs'));
+if (!noE2E) {
+  runs.push(await run('E2E: browser conversions', './agents/e2e-convert.mjs'));
+  runs.push(await run('Sync: A/V accuracy', './agents/av-sync.mjs'));
+}
 
 const failed = runs.filter((r) => r.code !== 0);
 const report = {

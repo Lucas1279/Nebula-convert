@@ -38,7 +38,7 @@ const els = {
   presetRow: $('presetRow'), trimRow: $('trimRow'), trimStart: $('trimStart'), trimEnd: $('trimEnd'),
   adjRow: $('adjRow'), optRotate: $('optRotate'), optFlip: $('optFlip'),
   queueStrip: $('queueStrip'), audioTracks: $('audioTracks'), candGrid: $('candGrid'),
-  cleanNameChk: $('cleanNameChk'),
+  cleanNameChk: $('cleanNameChk'), outNamePreview: $('outNamePreview'), outNamePreviewName: $('outNamePreviewName'),
   candSearchRow: $('candSearchRow'), candSearchInput: $('candSearchInput'), candSearchGo: $('candSearchGo'), candStatus: $('candStatus'),
   fat32Note: $('fat32Note'), historyList: $('historyList'),
   freeStorageBtn: $('freeStorageBtn'), freeStorageNote: $('freeStorageNote'),
@@ -187,6 +187,7 @@ function setFile(file) {
   state.batchMode = false;
   state.file = file;
   els.pickedName.textContent = `${file.name} · ${fmtBytes(file.size)}`;
+  updateOutNamePreview();
   analyze(file);
 }
 
@@ -203,6 +204,7 @@ function setFiles(files) {
   state.queueStatus = list.map(() => 'pending');
   renderQueue();
   els.pickedName.textContent = `${list.length} files queued`;
+  updateOutNamePreview();
   log(`[queue] ${list.length} files queued — settings apply to every file`);
 }
 function renderQueue() {
@@ -424,7 +426,13 @@ function renderAnalysis() {
   // Verdict
   const vEl = els.ps5Verdict;
   vEl.hidden = false;
-  if (a.videoStatus === 'none') {
+  const looksLikeVideoContainer = /\.(mkv|mp4|m4v|mov|ts|mts|m2ts|webm|ogv|avi|wmv|flv|vob|dv|mxf)$/i.test(a.file?.name || '');
+  const formatLabel = (a.format && typeof a.format === 'object') ? (a.format.name || a.format.shortName || 'file') : (a.format ? String(a.format) : 'file');
+  const noReadableVideo = !a.vinfo && a.videoStatus === 'none' && looksLikeVideoContainer;
+  if (noReadableVideo) {
+    vEl.className = 'verdict bad';
+    vEl.innerHTML = `<b>🚫 No readable video track in this ${formatLabel}</b> The video codec is likely <strong>MPEG-2, VC-1 or Xvid</strong> — formats browsers cannot decode in-page. Converting would produce an <strong>audio-only MP4 with no video at all</strong>. To keep the picture, remux first outside the browser (e.g. ffmpeg <code>-c:v copy</code> / MKVToolNix), then drop that file here.`;
+  } else if (a.videoStatus === 'none') {
     vEl.className = 'verdict ok';
     vEl.innerHTML = '<b>🎵 Audio-only file</b> Will be converted to AAC audio inside an MP4. (For PS5 music playback, MP3/FLAC/AAC audio files are the ones the Media Gallery lists.)';
   } else if (a.videoStatus === 'official' && a.audioOk) {
@@ -453,6 +461,13 @@ function renderAnalysis() {
     const why = a.vinfo ? `${codecLabel(a.vinfo.codec)}${a.vinfo.param ? ` (${a.vinfo.param})` : ''}` : 'This video codec';
     vEl.className = 'verdict bad';
     vEl.innerHTML = `<b>🚫 ${why} is outside the listed PS5 USB video profile</b> <em>PS5-proof</em> mode is selected to re-encode it to H.264. This is a full video transcode, not a quick remux; the time depends on your Mac and can be far longer than playback. Choose Turbo only if keeping the original video codec is acceptable.`;
+  }
+  // QuickTime (.mov) sources: the engine rebuilds even AAC audio as AAC-LC —
+  // video is still copied bit-for-bit and A/V timing is untouched. Say so
+  // up front instead of letting it pass silently.
+  const movSource = /\.(mov|qt)$/i.test(a.file?.name || '') && (a.ainfos?.length || 0) > 0 && !(!a.vinfo && a.videoStatus === 'none' && looksLikeVideoContainer);
+  if (movSource && vEl) {
+    vEl.innerHTML += '<div class="tiny" style="margin-top:8px;opacity:.95">ℹ️ <strong>QuickTime (.mov) source:</strong> the in-browser engine rebuilds the audio as AAC-LC (the picture is still copied bit-for-bit and A/V timing stays locked). For a bit-exact audio remux, remux the .mov to .mp4 first and drop that here instead.</div>';
   }
   updatePlan();
   updateEstimate();
@@ -654,6 +669,7 @@ const MODE_LABEL = { turbo: 'Turbo remux', proof: 'PS5-proof', compress: 'Compre
 
 function setMode(mode) {
   state.mode = mode;
+  updateOutNamePreview();
   for (const b of els.modeRow.querySelectorAll('.mode-btn')) b.classList.toggle('active', b.dataset.mode === mode);
   els.compressOpts.hidden = mode !== 'compress';
   els.modeNote.innerHTML = MODE_TEXT[mode];
@@ -754,7 +770,7 @@ function outModeFromUI() {
 document.querySelectorAll('input[name="outMode"]').forEach((r) => r.addEventListener('change', outModeFromUI));
 if (els.cleanNameChk) {
   els.cleanNameChk.checked = cleanNameEnabled();
-  els.cleanNameChk.addEventListener('change', (e) => setCleanName(e.target.checked));
+  els.cleanNameChk.addEventListener('change', (e) => { setCleanName(e.target.checked); updateOutNamePreview(); });
 }
 
 if (!hasSavePicker) {
@@ -765,11 +781,27 @@ if (!hasSavePicker) {
 outModeFromUI();
 
 function suggestedName() {
+  if (!state.file) return 'output.mp4';
   const base = state.file.name.replace(/\.[^.]+$/, '');
   const ext = (state.file.name.match(/\.([^.]+)$/) || [, ''])[1].toLowerCase();
+  if (cleanNameEnabled()) return cleanOutputName(state.file.name, state.mode === 'audio' ? 'audio' : state.mode);
   if (state.mode === 'audio') return `${base}.m4a`;
-  if (cleanNameEnabled()) return cleanOutputName(state.file.name, state.mode);
   return ext === 'mp4' ? `${base}-converted.mp4` : `${base}.mp4`;
+}
+
+// Live preview of the resolved output name next to the toggle, so the user
+// always sees exactly what the file will be called before converting — and can
+// immediately spot (and fix) a disabled simplify checkbox.
+function updateOutNamePreview() {
+  if (!els.outNamePreview) return;
+  if (state.batchMode && state.queue.length) {
+    els.outNamePreviewName.textContent = `${cleanNameEnabled() ? cleanOutputName(state.queue[0].name, state.mode) : batchOutputName(state.queue[0].name, state.mode)}  (+ ${state.queue.length - 1} more — each named the same way)`;
+    els.outNamePreview.hidden = false;
+    return;
+  }
+  if (!state.file) { els.outNamePreview.hidden = true; return; }
+  els.outNamePreviewName.textContent = suggestedName();
+  els.outNamePreview.hidden = false;
 }
 
 // Safari does not expose a picker for an arbitrary user-selected destination. Use
@@ -1262,9 +1294,29 @@ async function grabFrameCover() {
   }
 }
 
+// A video-container source whose video track is completely invisible to the
+// in-browser demuxer (mediabunny can't even see it — MPEG-2/VC-1/Xvid inside
+// .ts/.mkv are the usual cases). The analysis verdict warns about this; this
+// guard stops the conversion from silently producing an audio-only file.
+// .mp4/.m4v/.mov/.webm are excluded on purpose: audio-only files in those
+// containers are legitimate (audio-only MP4, screen recordings, etc.).
+const INVISIBLE_VIDEO_EXTS = /\.(ts|mts|m2ts|mkv|avi|wmv|flv|vob|dv|mxf)$/i;
+function invisibleVideoSource(a, mode) {
+  return !!a && mode !== 'audio' && !a.vinfo && a.videoStatus === 'none'
+    && INVISIBLE_VIDEO_EXTS.test(a.file?.name || '');
+}
+function invisibleVideoError(a) {
+  const ext = (a.file?.name.match(/\.([^.]+)$/) || [, ''])[1].toUpperCase();
+  return `This ${ext} file has a video track this browser can’t read at all (likely MPEG-2, VC-1 or Xvid) — mediabunny can’t even see it, so converting would silently produce an audio-only MP4. Nothing was saved. If you only want the soundtrack, choose “Extract audio”; otherwise remux/transcode outside the browser first (e.g. ffmpeg -c:v copy), then drop that file here.`;
+}
+
 async function startConversion() {
   if (state.converting || !state.analysis) return;
   clearError();
+  if (invisibleVideoSource(state.analysis, state.mode)) {
+    showError(invisibleVideoError(state.analysis));
+    return;
+  }
   MB.resetOpusTimestampTrace?.();
 
   // resolve destination (user gesture — picker allowed here)
@@ -1366,9 +1418,9 @@ async function startConversion() {
       log(`${kind} track dropped${codec ? ` (${codecLabel(codec)})` : ''} — ${d.reason === 'undecodable_source_codec' ? 'this browser cannot decode/rebuild it' : d.reason}`);
     }
     if (droppedSubs) log(`Note: the PS5’s Media Gallery ignores embedded subtitles — dropping them is normal.`);
-    if (droppedVideo && state.analysis.vinfo) {
-      throw new Error('The video track could not be produced here: this browser lacks a decoder/encoder for it, or the codec can’t be converted in a browser at all (MPEG-2, VC-1, MPEG-4 ASP/Xvid and DRM-protected content are the usual cases). Supported video: H.264, HEVC, VP8/VP9, AV1, ProRes. Turbo remux copies H.264/HEVC without needing any codec support.');
-    }
+  if (droppedVideo && state.mode !== 'audio') {
+    throw new Error('The video track could not be produced here: this browser lacks a decoder/encoder for it, or the codec can’t be converted in a browser at all (MPEG-2, VC-1, MPEG-4 ASP/Xvid and DRM-protected content are the usual cases). Supported video: H.264, HEVC, VP8/VP9, AV1, ProRes. Turbo remux copies H.264/HEVC without needing any codec support.');
+  }
     if (droppedAudio && state.analysis.ainfos.length && droppedAudio === state.analysis.ainfos.length) {
       const codecs = [...new Set(state.analysis.ainfos.map((a) => codecLabel(a.codec)))].join(', ');
       const hasOpus = state.analysis.ainfos.some((a) => a.codec === 'opus');
@@ -1560,6 +1612,7 @@ function resetAll() {
   state.blob = null; state.blobUrl = null; state.conversion = null; state.writable = null;
   state.opfsOutput = null; state.outputMethod = 'memory';
   els.pickedName.textContent = ''; els.chosenPath.textContent = '';
+  updateOutNamePreview();
   els.fileCard.hidden = true; els.progressCard.hidden = true; els.doneCard.hidden = true;
   els.logEl.innerHTML = ''; clearError();
   els.progressBar.style.width = '0%'; els.progressPct.textContent = '0%';
@@ -1685,6 +1738,7 @@ async function runConversionToBuffer(file, { mode = 'turbo' } = {}) {
   await analyze(file);
   if (!state.analysis) throw new Error('analysis produced no result');
   state.mode = mode;
+  if (invisibleVideoSource(state.analysis, mode)) throw new Error(invisibleVideoError(state.analysis));
 
   // PS5-proof / Compress need a real re-encode; if the browser can't, Mediabunny
   // will report it. The test agent chooses the mode, so we just execute.
@@ -1705,6 +1759,18 @@ async function runConversionToBuffer(file, { mode = 'turbo' } = {}) {
     const kind = ('getCodedWidth' in t) ? 'video' : ('getNumberOfChannels' in t) ? 'audio' : 'other';
     state.discardedTracks.push({ kind, reason: d.reason || 'unknown' });
     if (DEBUG) log(`[test] discarded ${kind} track: ${d.reason || 'unknown'}`);
+  }
+  const droppedVideoCount = state.discardedTracks.filter((d) => d.kind === 'video').length;
+  const droppedAudioCount = state.discardedTracks.filter((d) => d.kind === 'audio').length;
+  // Same honesty contract as the interactive path: never hand back a file
+  // that silently lost its video (or its only audio) — fail loudly instead.
+  // Exception: audio-extract mode deliberately discards the video track.
+  if (droppedVideoCount && state.mode !== 'audio') {
+    throw new Error('The video track could not be produced here: this browser lacks a decoder/encoder for it, or the codec can’t be converted in a browser at all (MPEG-2, VC-1, MPEG-4 ASP/Xvid and DRM-protected content are the usual cases). Turbo remux copies H.264/HEVC without needing any codec support.');
+  }
+  if (droppedAudioCount && state.mode !== 'audio' && state.analysis.ainfos?.length && droppedAudioCount === state.analysis.ainfos.length) {
+    const codecs = [...new Set(state.analysis.ainfos.map((a) => codecLabel(a.codec)))].join(', ');
+    throw new Error(`All audio tracks (${codecs || 'unknown codec'}) were dropped — producing a mute file would be wrong, so nothing was saved. This browser can’t decode that audio (DTS, TrueHD and some Opus layouts are the usual cases); try Chrome/Edge, or extract the audio with a desktop tool first.`);
   }
   if (!conversion.isValid) {
     const reasons = [...new Set(state.discardedTracks.map((d) => d.reason))].join(', ');
@@ -1795,6 +1861,11 @@ function u8ToB64(u8, start, len) {
 }
 Object.assign(__nebula, {
   getCurrentFile: () => state.file,
+  // Name-simplify test hooks: resolved output name + the on/off toggle.
+  suggestedName: () => (state.file ? suggestedName() : null),
+  batchNameFor: (name, mode) => (cleanNameEnabled() ? cleanOutputName(name, mode) : (mode === 'audio' ? name.replace(/\.[^.]+$/, '') + '.m4a' : batchOutputName(name, mode))),
+  cleanNameOn: () => cleanNameEnabled(),
+  setCleanName: (on) => { setCleanName(!!on); },
   resultMeta: () => ({ size: lastBytes ? lastBytes.length : 0 }),
   resultChunk: (off, len) => (lastBytes ? u8ToB64(lastBytes, off, len) : null),
   // Free the retained output buffer (test agents pull bytes, then release —

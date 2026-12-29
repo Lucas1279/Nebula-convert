@@ -286,7 +286,7 @@ ol.ps5-steps code{color:#bfe9ff}
     <h3>Conversion mode</h3>
     <div class="preset-row" id="presetRow" aria-label="Quick presets"></div>
     <div class="mode-row" id="modeRow" style="margin-top:12px">
-      <button class="mode-btn" data-mode="turbo"><b>🚀 Turbo remux <span class="tiny">(recommended)</span></b><span>Repacks the file with <strong>zero video quality loss</strong>. Video is copied bit-for-bit; incompatible audio (including AC-3/E-AC-3/Opus, DTS, TrueHD, FLAC…) is rebuilt as AAC-LC using local WASM fallbacks. Video-only remuxes are storage-limited; converting a full-length 5.1 audio track adds minutes, and moving 20&nbsp;GB may take several minutes.</span></button>
+      <button class="mode-btn" data-mode="turbo"><b>🚀 Turbo remux <span class="tiny">(recommended)</span></b><span>Repacks the file with <strong>zero video quality loss</strong>. Video is copied bit-for-bit; audio the browser can’t copy in place is rebuilt as AAC-LC using local WASM fallbacks (including AAC from QuickTime .mov sources). AAC inside MP4/MKV sources is copied untouched. Video-only remuxes are storage-limited; converting a full-length 5.1 audio track adds minutes, and moving 20&nbsp;GB may take several minutes.</span></button>
       <button class="mode-btn" data-mode="proof"><b>🛡️ PS5-proof</b><span>Guarantees Sony’s official combo — <strong>H.264 High Profile + AAC-LC</strong>. Already-compatible video is still copied untouched; anything else is re-encoded (hardware-accelerated).</span></button>
       <button class="mode-btn" data-mode="compress"><b>🗜️ Compress smaller</b><span>Re-encodes video and audio to hit a <strong>target size</strong>. Pick a resolution cap and quality — the estimate updates live.</span></button>
       <button class="mode-btn" data-mode="audio"><b>🎵 Extract audio</b><span>Keeps only the sound: rebuilds every enabled audio track as AAC inside an audio-only MP4 (.m4a) — podcasts, soundtracks, demos. Video is dropped entirely.</span></button>
@@ -356,8 +356,9 @@ ol.ps5-steps code{color:#bfe9ff}
     <label style="display:flex; gap:8px; align-items:flex-start; font-size:.9rem; cursor:pointer; margin:12px 2px 0">
       <input type="checkbox" id="cleanNameChk" checked>
       <span>✨ Simplify the file name — strip the release tags, keep just <b>movie title + year</b><br>
-        <span class="tiny muted">“Avengers.Endgame.2019.2160p.4K.BluRay.x265…-[YTS.MX].mkv” → “Avengers Endgame (2019).mp4”. Untick to keep the original name.</span></span>
+        <span class="tiny muted">“Avengers.Endgame.2019.2160p.4K.BluRay.x265…-[YTS.MX].mkv” → “Avengers Endgame (2019).mp4”. Untick to keep the original name. Works for video remux/proof/compress and for audio extract (→ .m4a).</span></span>
     </label>
+    <div class="est-line" id="outNamePreview" hidden>✨ Will be saved as: <b id="outNamePreviewName"></b></div>
     <div class="setup" id="diskSetup">
       <strong>Pick the file to write.</strong> It is streamed while converting, so it never has to fit in memory.
       You can point it straight at your (exFAT) USB stick. <span class="tiny muted">An existing file with the same name will be overwritten.</span>
@@ -492,6 +493,6 @@ ol.ps5-steps code{color:#bfe9ff}
   </footer>
 </div>
 
-<script type="module" src="./app.js?v=v2-20261228n"></script>
+<script type="module" src="./app.js?v=v2-20261229o"></script>
 </body>
 </html>

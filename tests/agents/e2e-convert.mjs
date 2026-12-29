@@ -8,7 +8,7 @@
 // Usage: node tests/agents/e2e-convert.mjs [--only name-filter] [--quick]
 import { startServer } from '../serve.mjs';
 import { execFile } from 'node:child_process';
-import { readdirSync, writeFileSync, mkdirSync, writeFileSync as wfs } from 'node:fs';
+import { readdirSync, writeFileSync, mkdirSync, writeFileSync as wfs, rmSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
@@ -54,10 +54,16 @@ const MATRIX = [
   { f: 'small-4k-vp9.webm', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 3840, h: 2160, audio: 'aac', maxDurDelta: 0.6 } },
   { f: 'av1-opus51.webm', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1280, h: 720, audio: 'present', maxDurDelta: 0.6, allowChannelFallback: true } },
   { f: 'vp9-opus.webm', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1280, h: 720, audio: 'present', maxDurDelta: 0.6 } },
-  { f: 'dts.mkv', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1280, h: 720, audio: 'none-or-any', maxDurDelta: 0.5 } },
-  { f: 'truehd.mkv', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1280, h: 720, audio: 'none-or-any', maxDurDelta: 0.5 } },
+  { f: 'dts.mkv', modes: ['proof'], expect: { ps5: null, videoCodec: null, throws: /All audio tracks/i } },
+  { f: 'truehd.mkv', modes: ['proof'], expect: { ps5: null, videoCodec: null, throws: /All audio tracks/i } },
   { f: 'clip.mov', modes: ['turbo'], expect: { ps5: 'official', videoCodec: 'h264', w: 1280, h: 720, audio: 'aac', maxDurDelta: 0.5 } },
   { f: 'clip.m2ts', modes: ['turbo'], expect: { ps5: 'official', videoCodec: 'h264', w: 1280, h: 720, audio: 'aac', maxDurDelta: 0.6 } },
+  { f: 'vp9-opus.webm', modes: ['turbo'], expect: { videoCodec: 'vp9', w: 1280, h: 720, audio: 'aac', maxDurDelta: 0.5 } },
+  { f: 'av1-opus51.webm', modes: ['turbo'], expect: { videoCodec: 'av1', w: 1280, h: 720, audio: 'aac', maxDurDelta: 0.5 } },
+  { f: 'multichan-71.mkv', modes: ['turbo'], expect: { ps5: 'official', videoCodec: 'h264', w: 320, h: 180, audio: 'present', maxDurDelta: 0.5, allowChannelFallback: true } },
+  { f: 'dts.mkv', modes: ['turbo'], expect: { ps5: null, videoCodec: null, throws: /All audio tracks/i } },
+  { f: 'truehd.mkv', modes: ['turbo'], expect: { ps5: null, videoCodec: null, throws: /All audio tracks/i } },
+  { f: 'mpeg2.ts', modes: ['turbo'], expect: { ps5: null, videoCodec: null, throws: /silently produce an audio-only/i } },
   { f: 'portrait.mp4', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1080, h: 1920, audio: 'aac', maxDurDelta: 0.5 } },
   { f: 'long-1080p.mp4', modes: ['proof'], expect: { ps5: 'official', videoCodec: 'h264', w: 1920, h: 1080, audio: 'aac', maxDurDelta: 0.3 }, sync: true },
   { f: 'audio.mp3', modes: ['turbo'], expect: { ps5: null, videoCodec: null, audio: 'aac', maxDurDelta: 0.5 } },
@@ -79,6 +85,7 @@ async function main() {
   const quick = process.argv.includes('--quick');
   const ffprobe = findFfprobe();
   const outDir = join(RESULTS, 'out-browser');
+  rmSync(outDir, { recursive: true, force: true }); // never judge stale bytes from an older run
   mkdirSync(outDir, { recursive: true });
   mkdirSync(RESULTS, { recursive: true });
 
@@ -260,6 +267,18 @@ async function main() {
         await freshPageIfDue(true);
         return convertCase(fixture, mode, expect, tag, attempt + 1);
       }
+      // Expected-honesty rows: the pipeline must refuse with a clear error
+      // instead of producing a silently damaged file.
+      if (expect?.throws) {
+        if (expect.throws.test(msg)) {
+          row.status = 'pass'; row.note = 'honest error: ' + msg.slice(0, 140); pass++;
+          console.log(`  ✓ ${row.case} — honest error as required`);
+        } else {
+          row.status = 'fail'; row.note = `expected honest error ${expect.throws} but got: ${msg.slice(0, 160)}`; fail++;
+          console.log(`  ✗ ${row.case} — ${row.note}`);
+        }
+        rows.push(row); return;
+      }
       if (/not supported|unsupported|NotSupported|cannot decode|cannot encode/i.test(msg)) {
         row.status = 'skip'; row.note = 'platform: ' + msg.slice(0, 500); pskip++;
         console.log(`  ~ ${row.case} — ${row.note}`);
@@ -289,6 +308,45 @@ async function main() {
         catch { await freshPageIfDue(true); } // tab may have crashed on the dispose itself
       }
     }
+  }
+
+  // ---- output-name simplify + on/off toggle --------------------------------
+  // Fresh profile → toggle must default ON; both modes must simplify; the
+  // toggle must actually switch the resolved name; restore ON at the end.
+  {
+    const row = { case: 'naming: simplify + on/off toggle', status: 'unknown', note: '' };
+    try {
+      await freshPageIfDue(true);
+      const defOnDom = await page.evaluate(() => document.getElementById('cleanNameChk')?.checked === true);
+      const defOnHook = await page.evaluate(() => window.__nebula.cleanNameOn());
+      const sceneFixture = 'The.Matrix.1999.1080p.BluRay.x264-E2E.mov';
+      await page.setInputFiles('#fileInput', join(FIX, sceneFixture));
+      await page.waitForFunction((n) => window.__nebula.getState().file === n && window.__nebula.getState().analysis, sceneFixture, { timeout: 30000 });
+      const onName = await page.evaluate(() => window.__nebula.suggestedName());
+      await page.evaluate(() => window.__nebula.setCleanName(false));
+      const offName = await page.evaluate(() => window.__nebula.suggestedName());
+      const offBatch = await page.evaluate(() => window.__nebula.batchNameFor('Home Alone 1990 REMASTERED 1080p BluRay HEVC x265 5.1 BONE.mkv', 'turbo'));
+      const onBatch = await page.evaluate(() => { window.__nebula.setCleanName(true); return window.__nebula.batchNameFor('Home Alone 1990 REMASTERED 1080p BluRay HEVC x265 5.1 BONE.mkv', 'turbo'); });
+      const onAudio = await page.evaluate(() => window.__nebula.batchNameFor('Home Alone 1990 REMASTERED 1080p BluRay HEVC x265 5.1 BONE.mkv', 'audio'));
+      const restored = await page.evaluate(() => window.__nebula.cleanNameOn());
+      const checks = [
+        ['default toggle ON (DOM)', defOnDom === true],
+        ['default toggle ON (hook)', defOnHook === true],
+        [`simplify on: ${onName}`, onName === 'The Matrix (1999).mp4'],
+        [`simplify off keeps base: ${offName}`, offName === 'The.Matrix.1999.1080p.BluRay.x264-E2E.mp4'],
+        [`toggle off → original name: ${offBatch}`, offBatch === 'Home Alone 1990 REMASTERED 1080p BluRay HEVC x265 5.1 BONE.mp4'],
+        [`toggle on → simplified: ${onBatch}`, onBatch === 'Home Alone (1990).mp4'],
+        [`audio mode simplified: ${onAudio}`, onAudio === 'Home Alone (1990).m4a'],
+        ['toggle restored ON', restored === true],
+      ];
+      const bad = checks.filter(([, ok]) => !ok).map(([name]) => name);
+      if (bad.length) { row.status = 'fail'; row.note = 'failed: ' + bad.join(' | '); fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+      else { row.status = 'pass'; row.note = `on→“${onName}” · off→“${offName}” · Home Alone→“${onBatch}”`; pass++; console.log(`  ✓ ${row.case} — ${row.note}`); }
+    } catch (e) {
+      row.status = 'fail'; row.note = (e?.message || String(e)).split('\n')[0].slice(0, 160); fail++;
+      console.log(`  ✗ ${row.case} — ${row.note}`);
+    }
+    rows.push(row);
   }
 
   // ---- cover-art flow -------------------------------------------------------
@@ -504,6 +562,49 @@ async function main() {
       if (mres.manifest === 200 && mres.sw === 200 && mres.name === 'NebulaConvert') { row.status = 'pass'; row.note = `manifest 200 (short_name ${mres.name}), sw.js 200 — installable offline`; pass++; console.log(`  ✓ ${row.case} — ${row.note}`); }
       else { row.status = 'fail'; row.note = JSON.stringify(mres); fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
     } catch (e) { row.status = 'fail'; row.note = (e?.message || '').slice(0, 140); fail++; console.log(`  ✗ ${row.case} — ${row.note}`); }
+    rows.push(row);
+  }
+
+  // ---- real media with genuinely unsupported content ------------------------
+  // h264.avi: a REAL H.264/AAC file (fine streams) inside an AVI container —
+  // the honest app must refuse it explicitly, not silently fail or produce junk.
+  // mpeg2.ts: a real MPEG-TS with MPEG-2 video (DVD/broadcast shape) — the
+  // analysis must show a visible "no readable video track" verdict, never a
+  // silent audio-only conversion of a video file.
+  const HONESTY_REAL = [
+    { f: 'h264.avi', kind: 'error', match: /AVI/i, note: 'real H.264/AAC in AVI must show honest container error' },
+    { f: 'mpeg2.ts', kind: 'verdict', match: /No readable video track/i, note: 'MPEG-2 video must show honest verdict, not silent audio-only' },
+  ];
+  for (const g of HONESTY_REAL) {
+    const row = { case: `honesty: ${g.f}`, status: 'unknown', note: '' };
+    try {
+      await page.setInputFiles('#fileInput', join(FIX, g.f));
+      await page.waitForTimeout(2500);
+      const vis = await page.evaluate(() => {
+        const errEl = document.getElementById('errorBox');
+        const verdict = document.getElementById('ps5Verdict');
+        return {
+          err: errEl ? (errEl.textContent || '').trim() : '',
+          errVisible: !!(errEl && !errEl.hidden && errEl.offsetParent !== null && (errEl.textContent || '').trim().length > 10),
+          verdict: verdict ? (verdict.textContent || '').trim() : '',
+          verdictVisible: !!(verdict && !verdict.hidden && verdict.offsetParent !== null),
+        };
+      });
+      let text = '';
+      if (g.kind === 'error') {
+        row.note = vis.errVisible ? 'honest error shown' : `no visible error (err=${JSON.stringify(vis.err.slice(0, 120))})`;
+        if (vis.errVisible && g.match.test(vis.err)) { row.status = 'pass'; pass++; }
+        else { row.status = 'fail'; fail++; row.note += ' / expected ' + g.match; }
+      } else {
+        row.note = vis.verdictVisible ? 'verdict shown' : `no visible verdict (verdict=${JSON.stringify(vis.verdict.slice(0, 120))})`;
+        if (vis.verdictVisible && g.match.test(vis.verdict)) { row.status = 'pass'; pass++; }
+        else { row.status = 'fail'; fail++; row.note += ' / expected ' + g.match; }
+      }
+      console.log(`  ${row.status === 'pass' ? '✓' : '✗'} ${row.case} — ${row.note}`);
+    } catch (e) {
+      row.status = 'fail'; row.note = (e?.message || '').slice(0, 120); fail++;
+      console.log(`  ✗ ${row.case} — ${row.note}`);
+    }
     rows.push(row);
   }
 
