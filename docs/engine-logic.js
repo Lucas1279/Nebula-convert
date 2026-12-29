@@ -406,3 +406,29 @@ export function batchOutputName(sourceName, mode) {
   const ext = mode === 'audio' ? '.m4a' : '.mp4';
   return base + ext;
 }
+
+/**
+ * Simplify a scene-style filename to just the movie title (and year) for the
+ * output file: "Avengers.Endgame.2019.2160p.4K.BluRay.x265.AAC5.1-[YTS.MX].mkv"
+ *   → "Avengers Endgame (2019).mp4".
+ * Keeps already-tidy names untouched, keeps audio names untouched, and falls
+ * back to the original stem when no movie title can be parsed. The result is
+ * safe for macOS, Windows and PS5 USB sticks (path-illegal chars removed).
+ */
+export function cleanOutputName(sourceName, mode) {
+  const fallbackBase = (sourceName || 'output').replace(/\.[a-z0-9]{1,5}$/i, '');
+  if (mode === 'audio') return `${fallbackBase}.m4a`;
+  try {
+    const p = parseMovieTitle(sourceName);
+    const tidy = (s) => String(s || '')
+      .replace(/[\\/:*?"<>|]+/g, '')   // illegal on macOS / Windows
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^[\s.\-]+|[\s.\-]+$/g, '')
+      .trim();
+    const title = tidy(p.title).slice(0, 90).replace(/[\s.\-]+$/g, '').trim();
+    if (!title || title.length < 2) return `${fallbackBase}.mp4`;
+    const hasJunk = /(19\d{2}|20[0-2]\d|2160|1080|720|480|uhd|hdr|web[- ]?dl|bluray|brrip|dvdrip|x264|x265|h\.?264|h\.?265|hevc|aac|dts|flac|opus|remastered|extended|director|proper|yts|rargb|galaxyrg)/i.test(fallbackBase);
+    if (!hasJunk && !p.year) return `${fallbackBase}.mp4`; // don't touch already-tidy names
+    return p.year ? `${title} (${p.year}).mp4` : `${title}.mp4`;
+  } catch { return `${fallbackBase}.mp4`; }
+}

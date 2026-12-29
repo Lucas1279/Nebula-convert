@@ -8,7 +8,7 @@ import {
   CODEC_LABEL, codecLabel, avcCompliance, hevcLevel, inferPs5VideoStatus,
   audioPolicyFor, cap4kHeight, compressPlan as pureCompressPlan, planFor as purePlanFor,
   classifyFile, isAudioContainer, summarizeAnalysis, parseMovieTitle,
-  estimateVideoBitrate, stutterRisk, clampTrim, PRESETS, batchOutputName,
+  estimateVideoBitrate, stutterRisk, clampTrim, PRESETS, batchOutputName, cleanOutputName,
   mergeCoverImages,
   PS5_MAX_WIDTH, PS5_MAX_HEIGHT,
 } from './engine-logic.js';
@@ -38,6 +38,7 @@ const els = {
   presetRow: $('presetRow'), trimRow: $('trimRow'), trimStart: $('trimStart'), trimEnd: $('trimEnd'),
   adjRow: $('adjRow'), optRotate: $('optRotate'), optFlip: $('optFlip'),
   queueStrip: $('queueStrip'), audioTracks: $('audioTracks'), candGrid: $('candGrid'),
+  cleanNameChk: $('cleanNameChk'),
   candSearchRow: $('candSearchRow'), candSearchInput: $('candSearchInput'), candSearchGo: $('candSearchGo'), candStatus: $('candStatus'),
   fat32Note: $('fat32Note'), historyList: $('historyList'),
 };
@@ -484,6 +485,18 @@ function setAutoCover(on) {
   try { localStorage.setItem(AUTO_COVER_KEY, on ? 'on' : 'off'); } catch { /* private mode */ }
 }
 
+// Simplify the saved file name to just the movie title + year
+// ("Avengers.Endgame.2019…-[YTS.MX].mkv" → "Avengers Endgame (2019).mp4").
+// Default ON; persists across sessions.
+const CLEAN_NAME_KEY = 'nc_cleanName';
+
+function cleanNameEnabled() {
+  try { return localStorage.getItem(CLEAN_NAME_KEY) !== 'off'; } catch { return true; }
+}
+function setCleanName(on) {
+  try { localStorage.setItem(CLEAN_NAME_KEY, on ? 'on' : 'off'); } catch { /* private mode */ }
+}
+
 function renderCover() {
   const strip = els.coverStrip;
   if (!strip) return;
@@ -737,6 +750,10 @@ function outModeFromUI() {
   els.dlSetup.hidden = state.outMode !== 'download';
 }
 document.querySelectorAll('input[name="outMode"]').forEach((r) => r.addEventListener('change', outModeFromUI));
+if (els.cleanNameChk) {
+  els.cleanNameChk.checked = cleanNameEnabled();
+  els.cleanNameChk.addEventListener('change', (e) => setCleanName(e.target.checked));
+}
 
 if (!hasSavePicker) {
   $('outDisk').disabled = true;
@@ -749,6 +766,7 @@ function suggestedName() {
   const base = state.file.name.replace(/\.[^.]+$/, '');
   const ext = (state.file.name.match(/\.([^.]+)$/) || [, ''])[1].toLowerCase();
   if (state.mode === 'audio') return `${base}.m4a`;
+  if (cleanNameEnabled()) return cleanOutputName(state.file.name, state.mode);
   return ext === 'mp4' ? `${base}-converted.mp4` : `${base}.mp4`;
 }
 
@@ -1039,7 +1057,7 @@ async function convertOne(file, dirHandle) {
   renderCover();
 
   const mode = state.mode;
-  const outName = batchOutputName(file.name, mode);
+  const outName = cleanNameEnabled() ? cleanOutputName(file.name, mode) : batchOutputName(file.name, mode);
 
   await ensureAudioFallbacks();
   let writable = null;

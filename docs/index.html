@@ -353,6 +353,11 @@ ol.ps5-steps code{color:#bfe9ff}
       <label class="radio-card"><span class="h"><input type="radio" name="outMode" value="download" id="outDownload"> ⬇️ Browser download (Safari-compatible)</span>
         <span class="d">On Safari, NebulaConvert streams the MP4 to origin-private site storage (OPFS) when available, then hands it to Safari’s normal Downloads flow. You cannot choose a folder here; allow enough site storage and disk space. Safari Private Browsing may not provide OPFS.</span></label>
     </div>
+    <label style="display:flex; gap:8px; align-items:flex-start; font-size:.9rem; cursor:pointer; margin:12px 2px 0">
+      <input type="checkbox" id="cleanNameChk" checked>
+      <span>✨ Simplify the file name — strip the release tags, keep just <b>movie title + year</b><br>
+        <span class="tiny muted">“Avengers.Endgame.2019.2160p.4K.BluRay.x265…-[YTS.MX].mkv” → “Avengers Endgame (2019).mp4”. Untick to keep the original name.</span></span>
+    </label>
     <div class="setup" id="diskSetup">
       <strong>Pick the file to write.</strong> It is streamed while converting, so it never has to fit in memory.
       You can point it straight at your (exFAT) USB stick. <span class="tiny muted">An existing file with the same name will be overwritten.</span>
@@ -488,6 +493,6 @@ ol.ps5-steps code{color:#bfe9ff}
   </footer>
 </div>
 
-<script type="module" src="./app.js?v=v2-20261228k"></script>
+<script type="module" src="./app.js?v=v2-20261228l"></script>
 </body>
 </html>

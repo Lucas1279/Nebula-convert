@@ -4,7 +4,7 @@
 import {
   avcCompliance, hevcLevel, inferPs5VideoStatus, audioPolicyFor, cap4kHeight,
   classifyFile, isAudioContainer, compressPlan, planFor, codecLabel, parseMovieTitle,
-  estimateVideoBitrate, stutterRisk, clampTrim, PRESETS, batchOutputName,
+  estimateVideoBitrate, stutterRisk, clampTrim, PRESETS, batchOutputName, cleanOutputName,
   mergeCoverImages, rankWikiTitles,
   PS5_MAX_WIDTH, PS5_MAX_HEIGHT,
 } from '../../docs/engine-logic.js';
@@ -175,6 +175,15 @@ check('rankWikiTitles: sequel stays after exact', (() => {
 })());
 check('rankWikiTitles: returns copy of input order for empty query', JSON.stringify(rankWikiTitles(['b', 'a'], '')) === '["b","a"]');
 check('rankWikiTitles: handles non-array input safely', JSON.stringify(rankWikiTitles(null, 'x')) === '[]');
+check('cleanOutputName: YTS dotted scene name simplifies to title (year)', cleanOutputName('Avengers.Endgame.2019.2160p.4K.BluRay.x265.10bit.AAC5.1-[YTS.MX].mkv', 'video') === 'Avengers Endgame (2019).mp4');
+check('cleanOutputName: leading group tag is stripped', cleanOutputName('[YTS.AM]The.Lion.King.2019.1080p.YTS.AM.mkv', 'video') === 'The Lion King (2019).mp4');
+check('cleanOutputName: all-hyphen scene name simplifies', cleanOutputName('Spider-Man-Into-the-Spider-Verse-2018-1080p.mkv', 'video') === 'Spider Man Into the Spider Verse (2018).mp4');
+check('cleanOutputName: illegal colon removed from title', cleanOutputName('Spider-Man: Into the Spider-Verse.2018.1080p.WEB-DL.mkv', 'video') === 'Spider-Man Into the Spider-Verse (2018).mp4');
+check('cleanOutputName: tidy name is left untouched', cleanOutputName('My Holiday.mp4', 'video') === 'My Holiday.mp4');
+check('cleanOutputName: junk but no year gives title only', cleanOutputName('WALL-E.1080p.BluRay.mp4', 'video') === 'WALL-E.mp4');
+check('cleanOutputName: REMASTERED tag dropped, year kept', cleanOutputName('Forrest.Gump.1994.REMASTERED.1080p.mkv', 'video') === 'Forrest Gump (1994).mp4');
+check('cleanOutputName: audio keeps original stem', cleanOutputName('Herbie.Hancock.-.Maiden.Voyage.FLAC.mp3', 'audio') === 'Herbie.Hancock.-.Maiden.Voyage.FLAC.m4a');
+check('cleanOutputName: empty input falls back safely', cleanOutputName('', 'video') === 'output.mp4');
 check('rankWikiTitles: year disambiguates same-word titles (Her)', (() => {
   const r = rankWikiTitles(['H.E.R.', 'Her (2013 film)', 'Her (film)'], 'Her', 2013);
   return r[0] === 'Her (2013 film)';
